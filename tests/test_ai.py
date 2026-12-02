@@ -109,3 +109,20 @@ def test_slide_pages_escape_text_and_count_matches():
     html = slides.pages(content)
     assert len(html) == 4 and "<script>" not in "".join(html) and "&lt;script&gt;" in html[0]
     assert "1/4" in html[0] and "4/4" in html[-1] and html[1].count('class="num"') == 1
+
+
+def test_workspace_id_goes_as_a_request_header_with_the_api_key(client):
+    """Chave de API sem workspace: a Anthropic exige o cabeçalho anthropic-workspace-id."""
+    from insta_core import ai
+
+    client.put("/api/settings/secrets/anthropic_api_key", json={"value": "sk-ant-chave-sem-workspace-1234"})
+    assert "ANTHROPIC_CUSTOM_HEADERS" not in ai.credential_env()
+    saved = client.put("/api/settings/secrets/anthropic_workspace_id", json={"value": "wrkspc_01AbCdEfGh"})
+    assert saved.status_code == 200, saved.text
+    env = ai.credential_env()
+    assert env["ANTHROPIC_API_KEY"] == "sk-ant-chave-sem-workspace-1234"
+    assert env["ANTHROPIC_CUSTOM_HEADERS"] == "anthropic-workspace-id: wrkspc_01AbCdEfGh"
+    # Um valor que injetaria outro cabeçalho é recusado.
+    bad = client.put("/api/settings/secrets/anthropic_workspace_id", json={"value": "wrkspc_01\nx-outro: 1"})
+    assert bad.status_code == 422
+    assert ai.auth_status()["method"] == "api_key"

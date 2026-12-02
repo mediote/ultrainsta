@@ -837,7 +837,7 @@ def runs_since(db_path: Path, since: int) -> list[Row]:
     """Execuções reais (não testes) dos agentes desde `since`."""
     with connect(db_path) as db:
         return db.execute(
-            "SELECT agent_name, outcome, cost_usd, duration_ms, created_at FROM agent_runs "
+            "SELECT agent_id, agent_name, outcome, cost_usd, duration_ms, created_at FROM agent_runs "
             "WHERE org_id = ? AND account_id = ? AND dry_run = 0 AND created_at >= ?",
             (_org(), _acct(), since),
         ).fetchall()

@@ -64,3 +64,13 @@ lembrada no navegador.
 
 Uma resposta curta com Haiku custou cerca de US$ 0,001 e uma com Sonnet e uma skill cerca de US$ 0,01 nos
 testes, pelo valor que o SDK informa. As chamadas são feitas uma por vez.
+
+## Chave de API sem workspace
+
+Se a Anthropic responder `This API key is not scoped to a workspace, so this request must include the
+anthropic-workspace-id header`, a chave cadastrada pertence à organização inteira, não a um workspace.
+Há duas saídas:
+
+- em **Administração → ID do workspace da Anthropic**, cadastre o ID do workspace (começa com `wrkspc_`,
+  visível no Console da Anthropic em Settings → Workspaces). A plataforma passa a enviá-lo em cada chamada;
+- ou crie no Console uma chave de API dentro de um workspace e troque a chave cadastrada.

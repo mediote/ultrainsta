@@ -125,6 +125,8 @@ async def refresh_tokens() -> int:
 
 
 COLLECT_EVERY_SECONDS = 6 * 3600
+RETRY_FAILED_COLLECT_SECONDS = 20 * 60  # a Meta recusou ou caiu: tenta de novo em minutos, não em 6 horas
+METRICS_POLL_SECONDS = 60
 
 _collected_at: dict[int, float] = {}  # conta -> última coleta de métricas
 
@@ -146,11 +148,34 @@ async def collect_metrics() -> int:
             _collected_at[account_id] = time.time()
             with tenancy.account_scope(org_id, account_id):
                 try:
-                    await asyncio.to_thread(metrics.collect)
-                    collected += 1
+                    succeeded = await asyncio.to_thread(metrics.collect) is not False
                 except Exception:
                     logger.exception("falha ao coletar métricas da conta %s (org %s)", account_id, org_id)
+                    succeeded = False
+            if succeeded:
+                collected += 1
+            else:
+                _collected_at[account_id] = time.time() - COLLECT_EVERY_SECONDS + RETRY_FAILED_COLLECT_SECONDS
     return collected
+
+
+async def cycle() -> None:
+    """O que precisa ser rápido: tratar eventos e manter os tokens válidos."""
+    await tick()
+    await refresh_tokens()
+
+
+async def metrics_loop(stop: asyncio.Event) -> None:
+    """Coleta de métricas em tarefa própria: fala com a Meta conta a conta e não pode atrasar os agentes."""
+    while not stop.is_set():
+        try:
+            await collect_metrics()
+        except Exception:
+            logger.exception("falha na coleta de métricas")
+        try:
+            await asyncio.wait_for(stop.wait(), timeout=METRICS_POLL_SECONDS)
+        except asyncio.TimeoutError:
+            pass
 
 
 async def main() -> None:
@@ -160,17 +185,17 @@ async def main() -> None:
     for sig in (signal.SIGINT, signal.SIGTERM):
         loop.add_signal_handler(sig, stop.set)
     logger.info("worker dos agentes no ar")
+    metrics_task = asyncio.create_task(metrics_loop(stop))
     while not stop.is_set():
         try:
-            await tick()
-            await refresh_tokens()
-            await collect_metrics()
+            await cycle()
         except Exception:
             logger.exception("falha no ciclo do worker")
         try:
             await asyncio.wait_for(stop.wait(), timeout=POLL_SECONDS)
         except asyncio.TimeoutError:
             pass
+    metrics_task.cancel()  # uma coleta em andamento não segura o encerramento
     logger.info("worker encerrado")
 
 

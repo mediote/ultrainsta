@@ -32,7 +32,8 @@ function niceMax(value: number, integer: boolean): number {
   if (value <= 0) return integer ? 4 : 1;
   if (integer && value <= 4) return 4;
   const power = 10 ** Math.floor(Math.log10(value));
-  for (const step of [1, 2, 4, 5, 10]) if (step * power >= value) return step * power;
+  // Em contagens, o teto precisa ser par: o rótulo do meio do eixo não pode ser "2,5".
+  for (const step of [1, 2, 4, 5, 10]) if (step * power >= value && !(integer && (step * power) % 2)) return step * power;
   return 10 * power;
 }
 
@@ -72,9 +73,9 @@ export function Chart({
 }) {
   const [ref, width] = useWidth();
   const [hover, setHover] = useState<number | null>(null);
-  // Barras: desfecho ausente num dia é zero. Linha: dia sem coleta é desconhecido.
+  // Barras: desfecho ausente num dia é zero. Um null explícito é "sem dado" e continua assim na dica e na tabela.
   const missing = mode === "line" ? null : 0;
-  const rows: ChartRow[] = input.map((row) => ({ day: row.day, values: Object.fromEntries(series.map((s) => [s.key, row.values[s.key] ?? missing])) }));
+  const rows: ChartRow[] = input.map((row) => ({ day: row.day, values: Object.fromEntries(series.map((s) => [s.key, row.values[s.key] === undefined ? missing : row.values[s.key]])) }));
   const known = rows.flatMap((row) => series.map((s) => row.values[s.key]).filter((v): v is number => v !== null));
   const hasData = mode === "line" ? known.length > 0 : known.some((v) => v > 0);
 
@@ -96,7 +97,8 @@ export function Chart({
     high = niceMax(peak, integer);
   }
   const ticks = [low, (low + high) / 2, high];
-  const tick = (value: number) => (high >= 100_000 ? compact.format(value) : format(value));
+  // Notação compacta só quando os rótulos continuam distintos nela (eixo aproximado em torno de 250 mil não serve).
+  const tick = (value: number) => (high >= 100_000 && (high - low) / 2 >= 1000 ? compact.format(value) : format(value));
   const MARGIN = { ...BASE_MARGIN, left: Math.max(...ticks.map((value) => tick(value).length)) * 6.5 + 14 };
   const innerW = Math.max(0, width - MARGIN.left - MARGIN.right);
   const innerH = HEIGHT - MARGIN.top - MARGIN.bottom;

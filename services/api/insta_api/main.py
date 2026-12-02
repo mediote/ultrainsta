@@ -877,6 +877,7 @@ def select_account(body: SelectAccountIn, request: Request) -> SessionOut:
 SECRET_LABELS = {
     "anthropic_api_key": "Chave de API da Anthropic",
     "claude_oauth_token": "Token de assinatura Claude (claude setup-token)",
+    "anthropic_workspace_id": "ID do workspace da Anthropic (só para chave de API sem workspace)",
 }
 
 
@@ -978,6 +979,9 @@ def rename_organization(body: OrganizationIn) -> dict:
 def set_secret(key: str, body: SecretIn) -> SecretStatus:
     """Grava um segredo. O valor nunca volta por nenhuma rota: só dá para trocar ou apagar."""
     key = _secret_key(key)
+    if key == "anthropic_workspace_id" and not re.fullmatch(r"[A-Za-z0-9_-]{4,128}", body.value.strip()):
+        # Vai num cabeçalho HTTP: só o formato de um id, nada que abra outro cabeçalho.
+        raise HTTPException(status_code=422, detail="o ID do workspace tem só letras, números, _ e - (ex.: wrkspc_01...)")
     try:
         store.set_secret(get_settings().db_path, key, body.value.strip())
     except crypto.CryptoError as exc:

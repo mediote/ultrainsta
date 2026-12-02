@@ -158,7 +158,8 @@ export type Account = {
 
 export type AuditEntry = { id: number; user_email: string; action: string; detail: string; created_at: number };
 
-export type Compared<T = number> = { value: T | null; previous: T | null };
+/** `value` é o número do período; a variação compara `compared` com `previous` (mesmos dias nos dois períodos). */
+export type Compared = { value: number | null; compared: number | null; previous: number | null };
 
 export type DashboardDay = {
   day: string;

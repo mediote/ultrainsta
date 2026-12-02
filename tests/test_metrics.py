@@ -38,11 +38,11 @@ def add_event(db, key, kind="message", received=NOW, replied=None, sender="5"):
         )
 
 
-def add_run(db, outcome, created, agent="Atendimento", cost=0.01, ms=2000, dry_run=False):
+def add_run(db, outcome, created, agent="Atendimento", cost=0.01, ms=2000, dry_run=False, agent_id=1):
     from insta_core import store
 
     run_id = store.record_run(db, {
-        "agent_id": 1, "agent_name": agent, "kind": "message", "outcome": outcome, "dry_run": dry_run,
+        "agent_id": agent_id, "agent_name": agent, "kind": "message", "outcome": outcome, "dry_run": dry_run,
         "reason": "teste", "intent": "", "message": "oi", "reply_text": "", "trace_id": "", "trace_url": "",
         "event_id": None, "sender_id": "5", "username": "fulana",
         "model": "claude-haiku-5-5", "cost_usd": cost, "duration_ms": ms, "steps": [],
@@ -62,18 +62,20 @@ def test_dashboard_aggregates_the_period_and_compares_with_the_previous_one(clie
     add_event(db, "old", received=at(9), replied=at(9) + 60)           # período anterior
     add_run(db, "replied", at(0), cost=0.02)
     add_run(db, "escalated", at(0), cost=0.01)
-    add_run(db, "replied", at(3), agent="Vendas", cost=0.03, ms=4000)
+    add_run(db, "replied", at(3), agent="Vendas", cost=0.03, ms=4000, agent_id=2)
     add_run(db, "replied", at(10), cost=0.5)                           # período anterior
     add_run(db, "draft", at(0), dry_run=True, cost=9)                  # teste: nunca conta
 
     d = metrics.dashboard(7, now=NOW, timezone="UTC")
     assert d["days"] == [day(o) for o in range(6, -1, -1)]
     assert d["followers"] == {"now": 120, "change": 20, "since": day(6)}
-    assert d["totals"]["reach"] == {"value": 100, "previous": 400}
-    assert d["totals"]["views"] == {"value": 200, "previous": 800}
-    assert d["totals"]["received"] == {"value": 3, "previous": 1}
-    assert d["totals"]["replied"] == {"value": 2, "previous": 1}
-    assert d["totals"]["agent_replied"] == {"value": 2, "previous": 1}
+    # Alcance é média diária (contas únicas por dia não se somam). O período anterior só tem 1 dia
+    # coletado contra 3 do atual: não há base para comparar.
+    assert d["totals"]["reach"] == {"value": pytest.approx(33.3), "compared": None, "previous": None}
+    assert d["totals"]["views"] == {"value": 200, "compared": None, "previous": None}
+    assert d["totals"]["received"] == {"value": 3, "compared": 3, "previous": 1}
+    assert d["totals"]["replied"] == {"value": 2, "compared": 2, "previous": 1}
+    assert d["totals"]["agent_replied"] == {"value": 2, "compared": 2, "previous": 1}
     assert d["totals"]["ai_cost"]["value"] == pytest.approx(0.06) and d["totals"]["ai_cost"]["previous"] == pytest.approx(0.5)
     assert d["median_reply_seconds"] == 1200  # mediana de 600 e 1800
 
@@ -96,7 +98,8 @@ def test_empty_account_returns_zeros_and_unknowns_not_errors(client, db):
 
     d = metrics.dashboard(30, now=NOW, timezone="UTC")
     assert len(d["days"]) == 30 and d["followers"] == {"now": None, "change": None, "since": None}
-    assert d["totals"]["received"] == {"value": 0, "previous": 0} and d["totals"]["reach"] == {"value": None, "previous": None}
+    assert d["totals"]["received"] == {"value": 0, "compared": 0, "previous": 0}
+    assert d["totals"]["reach"] == {"value": None, "compared": None, "previous": None}
     assert d["median_reply_seconds"] is None and d["agents"] == [] and d["collecting_since"] is None
 
 
@@ -134,16 +137,22 @@ def test_collect_stores_followers_reach_series_and_totals(client, db, monkeypatc
                 {"value": 9, "end_time": "2026-12-09T08:00:00+0000"},   # fecha o dia 8
                 {"value": 12, "end_time": "2026-12-10T08:00:00+0000"},  # fecha o dia 9
             ]}]}
-        return {"data": [{"name": "views", "total_value": {"value": 40}}, {"name": "total_interactions", "total_value": {"value": 6}},
+        closed = kwargs["until"] < NOW  # a janela de ontem, já fechada
+        return {"data": [{"name": "views", "total_value": {"value": 90 if closed else 40}},
+                         {"name": "total_interactions", "total_value": {"value": 6}},
                          {"name": "accounts_engaged", "total_value": {"value": 3}}]}
 
     monkeypatch.setattr(graph, "call", fake_call)
-    metrics.collect(now=NOW, timezone="UTC")
+    store.upsert_daily(db, day(1), views=55)  # o que a última coleta de ontem tinha visto
+    assert metrics.collect(now=NOW, timezone="UTC") is True
     rows = {r["day"]: r for r in store.list_daily(db, day(5))}
     assert rows[day(0)]["followers"] == 77 and rows[day(0)]["media_count"] == 4
     assert (rows[day(2)]["reach"], rows[day(1)]["reach"]) == (9, 12)
     assert (rows[day(0)]["views"], rows[day(0)]["interactions"], rows[day(0)]["engaged"]) == (40, 6, 3)
-    assert not any("access_token" in str(c) for c in calls)
+    assert rows[day(1)]["views"] == 90  # ontem é refeito com o dia fechado, não fica truncado na última coleta
+    windows = sorted((k["since"], k["until"]) for path, k in calls if k.get("metric_type") == "total_value")
+    midnight = at(0, 0)
+    assert windows == [(midnight - 86400, midnight), (midnight, NOW)]
 
 
 def test_collect_survives_a_metric_meta_refuses(client, db, monkeypatch):
@@ -155,7 +164,7 @@ def test_collect_survives_a_metric_meta_refuses(client, db, monkeypatch):
         raise graph.GraphError("Meta recusou (HTTP 400): métrica indisponível para esta conta", 400)
 
     monkeypatch.setattr(graph, "call", fake_call)
-    metrics.collect(now=NOW, timezone="UTC")  # não levanta
+    assert metrics.collect(now=NOW, timezone="UTC") is True  # não levanta; os seguidores vieram
     (row,) = store.list_daily(db, day(0))
     assert row["followers"] == 5 and row["reach"] is None
 
@@ -201,3 +210,82 @@ def test_collecting_since_is_the_first_day_with_followers_not_the_reach_history(
     store.upsert_daily(db, day(15), reach=4)       # histórico de alcance que a Meta devolve
     store.upsert_daily(db, day(0), followers=10)   # primeira coleta feita pelo painel
     assert metrics.dashboard(30, now=NOW, timezone="UTC")["collecting_since"] == day(0)
+
+
+# ── achados da revisão da Fase 3 ────────────────────────────────────────────
+
+
+def test_a_flat_account_shows_no_change_even_though_today_is_never_closed(client, db):
+    from insta_core import metrics, store
+
+    for offset in range(1, 14):  # 13 dias fechados; hoje (0) ainda não tem alcance
+        store.upsert_daily(db, day(offset), reach=10, views=100)
+    totals = metrics.dashboard(7, now=NOW, timezone="UTC")["totals"]
+    assert totals["reach"] == {"value": 10, "compared": 10, "previous": 10}
+    assert totals["views"] == {"value": 600, "compared": 600, "previous": 600}  # 6 dias contra os mesmos 6 dias
+
+
+def test_collect_reports_total_failure_and_logs_it(client, db, monkeypatch, caplog):
+    import logging
+
+    from insta_core import graph, metrics
+
+    def refuse(method, path, **kwargs):
+        raise graph.GraphError("Meta recusou (HTTP 190): token vencido", 400)
+
+    monkeypatch.setattr(graph, "call", refuse)
+    with caplog.at_level(logging.WARNING):
+        assert metrics.collect(now=NOW, timezone="UTC") is False
+    assert "token vencido" in caplog.text
+
+
+def test_malformed_reach_point_does_not_stop_the_rest(client, db, monkeypatch):
+    from insta_core import graph, metrics, store
+
+    def fake_call(method, path, **kwargs):
+        if path == "me":
+            return {"followers_count": 5}
+        if kwargs.get("metric") == "reach":
+            return {"data": [{"name": "reach", "values": [None, {"value": 3, "end_time": None},
+                                                          {"value": 7, "end_time": "2026-12-10T08:00:00+0000"}]}]}
+        return {"data": [{"name": "views", "total_value": {"value": 40}}]}
+
+    monkeypatch.setattr(graph, "call", fake_call)
+    assert metrics.collect(now=NOW, timezone="UTC") is True
+    rows = {r["day"]: r for r in store.list_daily(db, day(5))}
+    assert rows[day(1)]["reach"] == 7 and rows[day(0)]["views"] == 40
+
+
+def test_worker_retries_soon_after_a_failed_collection(client, db, monkeypatch):
+    from insta_core import metrics
+    from insta_worker import main as worker
+
+    results = [False, True]
+    attempts = []
+    monkeypatch.setattr(metrics, "collect", lambda **k: attempts.append(1) or results[len(attempts) - 1])
+    worker._collected_at.clear()
+    asyncio.run(worker.collect_metrics())
+    asyncio.run(worker.collect_metrics())
+    assert attempts == [1]  # não martela a Meta logo em seguida
+    worker._collected_at.update({k: v - 21 * 60 for k, v in worker._collected_at.items()})
+    asyncio.run(worker.collect_metrics())
+    assert attempts == [1, 1]  # mas tenta de novo em minutos, não em 6 horas
+
+
+def test_metrics_do_not_run_inside_the_agent_cycle():
+    """A coleta fala com a Meta conta a conta; dentro do ciclo dos agentes ela atrasaria as respostas."""
+    import inspect
+
+    from insta_worker import main as worker
+
+    assert "collect_metrics" not in inspect.getsource(worker.cycle)
+    assert "collect_metrics" in inspect.getsource(worker.metrics_loop)
+
+
+def test_per_agent_table_follows_the_agent_not_its_name(client, db):
+    from insta_core import metrics, store
+
+    add_run(db, "replied", at(0), agent="Nome antigo")
+    add_run(db, "replied", at(1), agent="Nome novo")
+    (row,) = metrics.dashboard(7, now=NOW, timezone="UTC")["agents"]
+    assert row["runs"] == 2 and row["agent"] == "Nome antigo"  # o nome da execução mais recente

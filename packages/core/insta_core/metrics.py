@@ -7,6 +7,7 @@ Um dia sem coleta fica como desconhecido (None), nunca como zero.
 
 from __future__ import annotations
 
+import logging
 import statistics
 import time
 from datetime import datetime, timedelta, timezone as utc_zone
@@ -15,6 +16,9 @@ from zoneinfo import ZoneInfo
 from . import graph, store
 from .config import get_settings
 
+logger = logging.getLogger(__name__)
+
+COVERAGE_TO_COMPARE = 0.8  # fração dos dias conhecidos que precisa ter par no período anterior
 REACH_HISTORY_DAYS = 20  # quanto a Meta devolve de alcance diário (conferido na API em 2026-12-02)
 TOTAL_METRICS = {"views": "views", "total_interactions": "interactions", "accounts_engaged": "engaged"}
 
@@ -36,55 +40,101 @@ def _days(count: int, now: int, zone: ZoneInfo, skip: int = 0) -> list[str]:
 # ── coleta ──────────────────────────────────────────────────────────────────
 
 
-def collect(now: int | None = None, timezone: str | None = None) -> None:
-    """Coleta as métricas da conta ativa. Cada parte é independente: uma recusa da Meta não perde as outras."""
+def collect(now: int | None = None, timezone: str | None = None) -> bool:
+    """Coleta as métricas da conta ativa. Devolve False se a Meta recusou tudo (o worker tenta de novo logo).
+
+    Cada parte é independente: uma recusa não perde as outras, mas fica registrada no log.
+    """
     now = now or int(time.time())
     zone = _zone(timezone)
     db = get_settings().db_path
     today = _day(now, zone)
     ig_id = graph._account_id()
+    succeeded = False
 
     try:
         account = graph.call("GET", "me", fields="followers_count,media_count", timeout=30)
         store.upsert_daily(db, today, followers=account.get("followers_count"), media_count=account.get("media_count"))
-    except graph.GraphError:
-        pass
+        succeeded = True
+    except graph.GraphError as exc:
+        logger.warning("métricas da conta %s: seguidores não coletados: %s", ig_id, exc)
 
     try:
         since = now - REACH_HISTORY_DAYS * 86400
         data = graph.call("GET", f"{ig_id}/insights", metric="reach", period="day", since=since, until=now, timeout=30)
-        for item in data.get("data", []):
-            for point in item.get("values") or []:
-                # end_time marca o FIM do dia medido; o valor pertence ao dia anterior.
-                closed = datetime.fromisoformat(point["end_time"].replace("+0000", "+00:00")) - timedelta(days=1)
-                if isinstance(point.get("value"), int):
-                    store.upsert_daily(db, closed.astimezone(utc_zone.utc).strftime("%Y-%m-%d"), reach=point["value"])
-    except (graph.GraphError, KeyError, ValueError):
-        pass
+        succeeded = True
+        for item in data.get("data") or []:
+            for point in (item.get("values") if isinstance(item, dict) else None) or []:
+                try:
+                    # end_time marca o FIM do dia medido; o valor pertence ao dia anterior.
+                    closed = datetime.fromisoformat(point["end_time"].replace("+0000", "+00:00")) - timedelta(days=1)
+                    value = point["value"]
+                except (AttributeError, KeyError, TypeError, ValueError):
+                    continue  # ponto fora do formato: os demais ainda valem
+                if isinstance(value, int):
+                    store.upsert_daily(db, closed.astimezone(utc_zone.utc).strftime("%Y-%m-%d"), reach=value)
+    except graph.GraphError as exc:
+        logger.warning("métricas da conta %s: alcance não coletado: %s", ig_id, exc)
 
-    try:
-        start = int(datetime.fromtimestamp(now, zone).replace(hour=0, minute=0, second=0, microsecond=0).timestamp())
-        data = graph.call(
-            "GET", f"{ig_id}/insights", metric=",".join(TOTAL_METRICS), period="day", metric_type="total_value",
-            since=start, until=now, timeout=30,
-        )
+    # Totais do dia. Ontem é refeito com a janela fechada: a última coleta de um dia acontece
+    # horas antes da meia-noite, e sem isso o fim de cada dia ficaria de fora para sempre.
+    midnight = datetime.fromtimestamp(now, zone).replace(hour=0, minute=0, second=0, microsecond=0)
+    yesterday = midnight - timedelta(days=1)
+    windows = (
+        (yesterday.strftime("%Y-%m-%d"), int(yesterday.timestamp()), int(midnight.timestamp())),
+        (today, int(midnight.timestamp()), now),
+    )
+    for day, start, end in windows:
+        try:
+            data = graph.call(
+                "GET", f"{ig_id}/insights", metric=",".join(TOTAL_METRICS), period="day", metric_type="total_value",
+                since=start, until=end, timeout=30,
+            )
+        except graph.GraphError as exc:
+            logger.warning("métricas da conta %s: totais de %s não coletados: %s", ig_id, day, exc)
+            continue
+        succeeded = True
         totals = {}
-        for item in data.get("data", []):
+        for item in data.get("data") or []:
+            if not isinstance(item, dict):
+                continue
             value = (item.get("total_value") or {}).get("value")
             if item.get("name") in TOTAL_METRICS and isinstance(value, int):
                 totals[TOTAL_METRICS[item["name"]]] = value
         if totals:
-            store.upsert_daily(db, today, **totals)
-    except graph.GraphError:
-        pass
+            store.upsert_daily(db, day, **totals)
+    return succeeded
 
 
 # ── painel ──────────────────────────────────────────────────────────────────
 
 
-def _total(rows_by_day: dict[str, dict], days: list[str], field: str) -> int | None:
-    values = [rows_by_day[d][field] for d in days if d in rows_by_day and rows_by_day[d][field] is not None]
-    return sum(values) if values else None
+def _compare(daily: dict[str, dict], current: list[str], previous: list[str], field: str, mean: bool = False) -> dict:
+    """Valor do período e a base de comparação com o período anterior.
+
+    `value` é o total (ou a média diária) dos dias conhecidos. A comparação usa só os dias que têm
+    par conhecido no período anterior (`compared` contra `previous`): hoje nunca tem alcance fechado e
+    a coleta pode ter começado no meio do período anterior, e comparar coberturas diferentes
+    inventaria quedas e saltos. Sem pares suficientes, não há comparação.
+    """
+    now_values = [daily[d][field] if d in daily else None for d in current]
+    before_values = [daily[d][field] if d in daily else None for d in previous]
+    known = [v for v in now_values if v is not None]
+    if not known:
+        return {"value": None, "compared": None, "previous": None}
+
+    def total(values: list[int]) -> float | int:
+        return round(sum(values) / len(values), 1) if mean else sum(values)
+
+    pairs = [(a, b) for a, b in zip(now_values, before_values) if a is not None and b is not None]
+    if not pairs or len(pairs) < COVERAGE_TO_COMPARE * len(known):
+        return {"value": total(known), "compared": None, "previous": None}
+    return {"value": total(known), "compared": total([a for a, _ in pairs]), "previous": total([b for _, b in pairs])}
+
+
+def _counted(value: float | int, previous: float | int) -> dict:
+    """Contagens próprias (eventos, execuções): os dois períodos estão sempre completos."""
+    return {"value": value, "compared": value, "previous": previous}
 
 
 def dashboard(days: int = 30, now: int | None = None, timezone: str | None = None) -> dict:
@@ -130,7 +180,13 @@ def dashboard(days: int = 30, now: int | None = None, timezone: str | None = Non
             outcomes[run_day][run["outcome"]] = outcomes[run_day].get(run["outcome"], 0) + 1
             cost += run["cost_usd"] or 0
             agent_replied += run["outcome"] == "replied"
-            agent = agents.setdefault(run["agent_name"], {"agent": run["agent_name"], "runs": 0, "replied": 0, "escalated": 0, "errors": 0, "cost": 0.0, "_ms": 0})
+            # Pelo id: renomear um agente não o divide em duas linhas, e homônimos não se misturam.
+            agent = agents.setdefault(
+                run["agent_id"] if run["agent_id"] is not None else run["agent_name"],
+                {"agent": run["agent_name"], "runs": 0, "replied": 0, "escalated": 0, "errors": 0, "cost": 0.0, "_ms": 0, "_at": 0},
+            )
+            if run["created_at"] >= agent["_at"]:
+                agent["agent"], agent["_at"] = run["agent_name"], run["created_at"]  # o nome mais recente
             agent["runs"] += 1
             agent["replied"] += run["outcome"] == "replied"
             agent["escalated"] += run["outcome"] == "escalated"
@@ -142,6 +198,7 @@ def dashboard(days: int = 30, now: int | None = None, timezone: str | None = Non
             previous_agent_replied += run["outcome"] == "replied"
     agent_rows = []
     for agent in sorted(agents.values(), key=lambda a: -a["runs"]):
+        agent.pop("_at")
         agent["avg_seconds"] = round(agent.pop("_ms") / agent["runs"] / 1000, 2)
         agent["cost"] = round(agent["cost"], 6)
         agent_rows.append(agent)
@@ -171,13 +228,14 @@ def dashboard(days: int = 30, now: int | None = None, timezone: str | None = Non
         "days": current,
         "followers": followers,
         "totals": {
-            "reach": {"value": _total(daily, current, "reach"), "previous": _total(daily, previous, "reach")},
-            "views": {"value": _total(daily, current, "views"), "previous": _total(daily, previous, "views")},
-            "interactions": {"value": _total(daily, current, "interactions"), "previous": _total(daily, previous, "interactions")},
-            "received": {"value": sum(received.values()), "previous": previous_received},
-            "replied": {"value": sum(replied.values()), "previous": previous_replied},
-            "agent_replied": {"value": agent_replied, "previous": previous_agent_replied},
-            "ai_cost": {"value": round(cost, 6), "previous": round(previous_cost, 6)},
+            # Alcance é de contas únicas por dia: somar dias contaria a mesma pessoa várias vezes.
+            "reach": _compare(daily, current, previous, "reach", mean=True),
+            "views": _compare(daily, current, previous, "views"),
+            "interactions": _compare(daily, current, previous, "interactions"),
+            "received": _counted(sum(received.values()), previous_received),
+            "replied": _counted(sum(replied.values()), previous_replied),
+            "agent_replied": _counted(agent_replied, previous_agent_replied),
+            "ai_cost": _counted(round(cost, 6), round(previous_cost, 6)),
         },
         "median_reply_seconds": int(statistics.median(reply_seconds)) if reply_seconds else None,
         "series": series,

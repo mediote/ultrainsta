@@ -167,6 +167,9 @@ SECRET_KEYS = {
 }
 
 
+WORKSPACE_SECRET = "anthropic_workspace_id"
+
+
 def _org_credential() -> tuple[dict[str, str], str]:
     """(variável de ambiente com a credencial da organização, problema encontrado ao ler)."""
     from . import crypto, store, tenancy
@@ -179,7 +182,12 @@ def _org_credential() -> tuple[dict[str, str], str]:
         for secret, variable in SECRET_KEYS.items():
             value = store.get_secret(db, secret)
             if value:
-                return {variable: value}, ""
+                env = {variable: value}
+                workspace = store.get_secret(db, WORKSPACE_SECRET) if variable == "ANTHROPIC_API_KEY" else None
+                if workspace:
+                    # Chave de API sem workspace: a Anthropic exige dizer em qual workspace a chamada roda.
+                    env["ANTHROPIC_CUSTOM_HEADERS"] = f"anthropic-workspace-id: {workspace}"
+                return env, ""
     except crypto.CryptoError:
         return {}, "a credencial de IA salva não pôde ser lida (a INSTA_SECRET_KEY mudou?); cadastre de novo em Administração"
     return {}, ""

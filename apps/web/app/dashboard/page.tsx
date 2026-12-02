@@ -10,6 +10,7 @@ import { fetcher, type Compared, type Dashboard } from "@/lib/api";
 
 const PERIODS = [7, 30, 90] as const;
 const count = new Intl.NumberFormat("pt-BR");
+const oneDecimal = new Intl.NumberFormat("pt-BR", { maximumFractionDigits: 1 });
 const money = new Intl.NumberFormat("pt-BR", { style: "currency", currency: "USD", minimumFractionDigits: 2, maximumFractionDigits: 4 });
 
 const REACH: Series[] = [{ key: "reach", label: "Contas alcançadas", color: "var(--series-1)" }];
@@ -38,8 +39,8 @@ function duration(seconds: number): string {
 
 function Change({ data, days }: { data: Compared; days: number }) {
   if (data.value === null) return <p className="text-xs text-muted">Ainda sem coleta</p>;
-  if (!data.previous) return <p className="text-xs text-muted">Sem base nos {days} dias anteriores</p>;
-  const change = (data.value - data.previous) / data.previous;
+  if (!data.previous || data.compared === null) return <p className="text-xs text-muted">Sem base nos {days} dias anteriores</p>;
+  const change = (data.compared - data.previous) / data.previous;
   const Icon = change > 0.005 ? ArrowUpRight : change < -0.005 ? ArrowDownRight : Minus;
   const percent = Math.abs(change) >= 10 ? `${Math.round(change + 1)}×` : `${change > 0 ? "+" : ""}${Math.round(change * 100)}%`;
   return (
@@ -138,7 +139,7 @@ export default function DashboardPage() {
                 )}
               </p>
             </Tile>
-            <Tile label="Contas alcançadas" value={data.totals.reach.value === null ? "—" : count.format(data.totals.reach.value)}>
+            <Tile label="Alcance médio por dia" value={data.totals.reach.value === null ? "—" : oneDecimal.format(data.totals.reach.value)}>
               <Change data={data.totals.reach} days={days} />
             </Tile>
             <Tile label="Visualizações" value={data.totals.views.value === null ? "—" : count.format(data.totals.views.value)}>
