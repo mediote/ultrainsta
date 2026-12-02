@@ -8,9 +8,10 @@ componentes.
 | Serviço | Tecnologia | Porta | Exposição | Papel |
 | --- | --- | --- | --- | --- |
 | `tunnel` | ngrok | – | Internet (HTTPS, domínio fixo) | Leva as chamadas da Meta até o receptor. |
-| `receiver` | FastAPI (`insta_agent.main`) | 3790 | Internet, pelo túnel; `127.0.0.1` no host | Webhook, páginas legais e imagens dos posts. |
+| `receiver` | FastAPI (`insta_webhooks.main`) | 3790 | Internet, pelo túnel; `127.0.0.1` no host | Webhook, páginas legais e imagens dos posts. |
 | `db` | PostgreSQL 17 | 5432 | Só a rede do Compose | Fila de eventos, respostas enviadas e nomes de usuário. |
-| `admin` | FastAPI (`insta_agent.admin`) | 3791 | Só a rede do Compose | API do painel: lê a fila, responde, publica, gera rascunhos. |
+| `admin` | FastAPI (`insta_api.main`) | 3791 | Só a rede do Compose | API do painel: lê a fila, responde, publica, gera rascunhos. |
+| `worker` | Python (`insta_worker.main`) | – | Só a rede do Compose | Roda os agentes: lê a fila, chama a IA, envia respostas, registra tudo. |
 | `web` | Next.js 16 | 3000 | `127.0.0.1` no host | Interface. Repassa `/api/*` para `admin`. |
 
 Fora do Compose: a Meta (webhooks e API do Instagram), a Anthropic (rascunhos), e duas pastas do host
@@ -41,17 +42,40 @@ montadas nos contêineres: `posts/` (slides e legendas) e `~/.claude/skills` (so
 3. A API do painel confere se cada imagem está acessível em `/media/...` pelo túnel, cria os contêineres de
    mídia na Meta, publica e grava `published.json`. Um post com esse arquivo não é publicado de novo.
 
+### Um agente trata uma mensagem
+
+1. O `worker` reserva o evento novo e escolhe o primeiro agente ativo para aquele canal.
+2. O grafo (LangGraph) roda: regras de entrada, triagem pela IA, escrita, conferência do texto, entrega.
+3. Conforme o resultado, o evento é respondido, ganha um rascunho para você, ou fica marcado como
+   "o agente passou para você", com o motivo.
+4. A execução inteira é gravada em `agent_runs` (tela Atividade) e enviada ao Langfuse como um trace.
+
+## Repositório
+
+```
+apps/web/               painel (Next.js)
+services/webhooks/      receptor público (imagem mínima: sem IA, sem navegador)
+services/api/           API do painel
+services/worker/        worker dos agentes
+packages/core/          domínio compartilhado (fila, Instagram, posts, agentes, IA)
+docs/  tests/  scripts/  posts/
+```
+
+Os pacotes Python formam um workspace do uv; cada serviço tem seu `Dockerfile` e instala só o que usa.
+
 ## Código
 
 | Módulo | Conteúdo |
 | --- | --- |
-| `insta_agent/main.py` | App público: webhook, `/privacidade`, `/exclusao-de-dados`, `/media`. |
-| `insta_agent/admin.py` | App do painel: todas as rotas `/api/*`. |
-| `insta_agent/graph.py` | Cliente da API do Instagram. O token vai só no cabeçalho. |
-| `insta_agent/store.py` | Fila. PostgreSQL com `DATABASE_URL`; SQLite sem ela (testes e uso sem Docker). |
-| `insta_agent/events.py` | Normaliza os payloads de webhook (os dois formatos documentados pela Meta). |
-| `insta_agent/posts.py` | Pastas de posts e validação de nomes de arquivo. |
-| `insta_agent/ai.py` | Rascunhos e geração de posts com o Claude Agent SDK, sem ferramentas. |
-| `insta_agent/slides.py` | Formato do texto de um carrossel e geração das imagens (Chromium headless). |
-| `insta_agent/cli.py` | Comando `insta` (status, fila, assinatura, publicação, migração). |
-| `web/` | Painel Next.js: `app/` (páginas), `components/`, `lib/api.ts`, `proxy.ts`. |
+| `services/webhooks/insta_webhooks/main.py` | App público: webhook, `/privacidade`, `/exclusao-de-dados`, `/media`. |
+| `services/api/insta_api/main.py` | App do painel: todas as rotas `/api/*`. |
+| `packages/core/insta_core/graph.py` | Cliente da API do Instagram. O token vai só no cabeçalho. |
+| `packages/core/insta_core/store.py` | Fila. PostgreSQL com `DATABASE_URL`; SQLite sem ela (testes e uso sem Docker). |
+| `packages/core/insta_core/events.py` | Normaliza os payloads de webhook (os dois formatos documentados pela Meta). |
+| `packages/core/insta_core/posts.py` | Pastas de posts e validação de nomes de arquivo. |
+| `packages/core/insta_core/ai.py` | Rascunhos e geração de posts com o Claude Agent SDK, sem ferramentas. |
+| `packages/core/insta_core/slides.py` | Formato do texto de um carrossel e geração das imagens (Chromium headless). |
+| `packages/core/insta_core/agents.py` | Grafo dos agentes em LangGraph e o registro das execuções. |
+| `packages/core/insta_core/tracing.py` | Rastreamento no Langfuse (vira no-op sem chaves). |
+| `packages/core/insta_core/cli.py` | Comando `insta` (status, fila, assinatura, publicação, migração). |
+| `apps/web/` | Painel Next.js: `app/` (páginas), `components/`, `lib/api.ts`, `proxy.ts`. |

@@ -17,7 +17,7 @@ alcançável de fora desta máquina.
   tempo constante. Sem chave secreta configurada, tudo é recusado.
 - **Rotas separadas.** O app público não tem nenhuma rota `/api`. Há um teste que garante isso
   (`test_public_receiver_has_no_admin_routes`).
-- **Host e origem.** O `web/proxy.ts` recusa pedidos cujo `Host` não seja `localhost`/`127.0.0.1` (bloqueia
+- **Host e origem.** O `apps/web/proxy.ts` recusa pedidos cujo `Host` não seja `localhost`/`127.0.0.1` (bloqueia
   DNS rebinding) e ações `POST`/`PUT` vindas de outra origem (bloqueia CSRF). A API do painel repete a
   checagem de `Host`.
 - **Confirmação explícita.** Responder mostra o destino antes de enviar; publicar exige digitar o nome do
@@ -37,7 +37,7 @@ alcançável de fora desta máquina.
 
 A fila guarda texto de comentários e mensagens, nome de usuário e identificador de quem escreveu. Para
 atender um pedido de exclusão: `insta forget <usuário>`. O compromisso público está nas páginas
-`/privacidade` e `/exclusao-de-dados` (texto em `insta_agent/pages.py`).
+`/privacidade` e `/exclusao-de-dados` (texto em `packages/core/insta_core/pages.py`).
 
 ## Limites conhecidos
 

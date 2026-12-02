@@ -72,8 +72,8 @@ Não rode os dois modos ao mesmo tempo: usam as mesmas portas e o mesmo domínio
 ## Testes
 
 ```sh
-uv run pytest                              # backend (41 testes, sem rede)
-cd web && npm run typecheck && npm run lint
+uv run pytest                              # backend (55 testes, sem rede)
+cd apps/web && npm run typecheck && npm run lint
 ```
 
 ## Problemas comuns

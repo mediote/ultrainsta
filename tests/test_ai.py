@@ -1,6 +1,6 @@
 import pytest
 
-from insta_agent import ai
+from insta_core import ai
 
 
 @pytest.fixture
@@ -103,7 +103,7 @@ def test_locked_down_options_never_grant_tools_or_settings(skills_dir, monkeypat
 
 
 def test_slide_pages_escape_text_and_count_matches():
-    from insta_agent import slides
+    from insta_core import slides
 
     content = slides.PostContent.model_validate({**VALID["content"], "tag": "<script>alert(1)</script>"[:30]})
     html = slides.pages(content)

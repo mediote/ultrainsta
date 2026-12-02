@@ -9,8 +9,6 @@
 # são publicados apenas em 127.0.0.1 ou nem são publicados.
 
 x-app: &app
-  build: .
-  image: ui-insta-agent
   env_file: .env
   restart: unless-stopped
   volumes:
@@ -44,6 +42,9 @@ services:
 
   receiver:
     <<: *app
+    build:
+      context: .
+      dockerfile: services/webhooks/Dockerfile
     environment:
       DATABASE_URL: *database-url
     depends_on:
@@ -59,7 +60,9 @@ services:
 
   admin:
     <<: *app
-    command: ["uvicorn", "insta_agent.admin:admin_app", "--host", "0.0.0.0", "--port", "3791", "--no-access-log"]
+    build:
+      context: .
+      dockerfile: services/api/Dockerfile
     environment:
       DATABASE_URL: *database-url
       INSTA_RECEIVER_URL: http://receiver:3790
@@ -84,7 +87,9 @@ services:
   worker:
     <<: *app
     # Roda os agentes: observa a fila, chama a IA e envia as respostas.
-    command: ["python", "-m", "insta_agent.worker"]
+    build:
+      context: .
+      dockerfile: services/worker/Dockerfile
     environment:
       DATABASE_URL: *database-url
       <<: *langfuse-env
@@ -100,7 +105,7 @@ services:
 
   web:
     build:
-      context: ./web
+      context: ./apps/web
       args:
         INSTA_ADMIN_API: http://admin:3791
     restart: unless-stopped

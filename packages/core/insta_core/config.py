@@ -11,7 +11,20 @@ import os
 from dataclasses import dataclass
 from pathlib import Path
 
-PROJECT_ROOT = Path(__file__).resolve().parent.parent
+
+
+def _project_root() -> Path:
+    """Onde ficam .env, posts/ e data/: INSTA_ROOT, ou a pasta acima que tem o docker-compose.yml."""
+    configured = os.environ.get("INSTA_ROOT")
+    if configured:
+        return Path(configured).expanduser().resolve()
+    for folder in (Path.cwd(), *Path.cwd().parents, *Path(__file__).resolve().parents):
+        if (folder / "docker-compose.yml").is_file():
+            return folder
+    return Path.cwd()
+
+
+PROJECT_ROOT = _project_root()
 PROJECT_ENV_FILE = PROJECT_ROOT / ".env"
 FALLBACK_ENV_FILE = "~/.claude/channels/instagram/.env"
 DEFAULT_API_BASE = "https://graph.instagram.com/v24.0"

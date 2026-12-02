@@ -1,0 +1,16 @@
+[project]
+name = "insta-worker"
+version = "0.2.0"
+description = "Worker dos agentes: observa a fila, chama a IA e envia as respostas."
+requires-python = ">=3.11"
+dependencies = ["insta-core[ai,render]"]  # render: os modelos de post validam imagens com Pillow
+
+[tool.uv.sources]
+insta-core = { workspace = true }
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["insta_worker"]

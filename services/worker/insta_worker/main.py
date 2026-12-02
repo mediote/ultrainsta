@@ -1,6 +1,6 @@
 """Worker dos agentes: observa a fila e roda o agente ativo em cada evento novo.
 
-    python -m insta_agent.worker
+    python -m insta_worker.main
 
 Fica separado do receptor público de propósito: o receptor só grava o evento e
 responde à Meta; quem chama a IA e envia respostas é este processo.
@@ -13,8 +13,8 @@ import logging
 import signal
 import time
 
-from . import agents, ai, store
-from .config import get_settings
+from insta_core import agents, ai, store
+from insta_core.config import get_settings
 
 POLL_SECONDS = 3
 MAX_AGE_SECONDS = 15 * 60  # eventos mais velhos que isso nunca são respondidos sozinhos
@@ -25,7 +25,7 @@ AI_CHECK_SECONDS = 60
 _ai_checked_at = 0.0
 _ai_ok = False
 
-logger = logging.getLogger("insta_agent.worker")
+logger = logging.getLogger("insta_worker")
 
 
 async def tick() -> int:

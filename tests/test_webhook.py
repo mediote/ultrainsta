@@ -22,14 +22,14 @@ def client(tmp_path, monkeypatch):
     monkeypatch.setenv("INSTAGRAM_ENV_FILE", str(env))
     for name in ("INSTAGRAM_APP_SECRET", "META_APP_SECRET", "INSTAGRAM_VERIFY_TOKEN", "INSTAGRAM_DATA_DIR"):
         monkeypatch.delenv(name, raising=False)
-    from insta_agent.main import app
+    from insta_webhooks.main import app
 
     return TestClient(app)
 
 
 def events():
-    from insta_agent import store
-    from insta_agent.config import get_settings
+    from insta_core import store
+    from insta_core.config import get_settings
 
     return store.list_events(get_settings().db_path, None, 100)
 
@@ -132,7 +132,7 @@ def test_message_is_stored(client):
 
 def test_meta_app_secret_is_also_accepted(client, monkeypatch):
     monkeypatch.setenv("META_APP_SECRET", "chave-do-app-meta")
-    from insta_agent import config
+    from insta_core import config
 
     config._cache = None
     assert post(client, comment(), secret="chave-do-app-meta").status_code == 200
@@ -141,7 +141,7 @@ def test_meta_app_secret_is_also_accepted(client, monkeypatch):
 
 def test_no_secret_configured_rejects_everything(client, tmp_path):
     (tmp_path / ".env").write_text(f"INSTAGRAM_VERIFY_TOKEN={VERIFY}\nINSTAGRAM_DATA_DIR={tmp_path / 'data'}\n")
-    from insta_agent import config
+    from insta_core import config
 
     config._cache = None
     assert post(client, comment(), secret="").status_code == 401
@@ -162,7 +162,7 @@ def test_legal_pages_are_hidden_until_configured(client):
 def test_legal_pages_render_company_and_contact(client, tmp_path):
     env = tmp_path / ".env"
     env.write_text(env.read_text() + "COMPANY_NAME=Empresa <Teste> Ltda\nPRIVACY_CONTACT_EMAIL=dados@example.com\n")
-    from insta_agent import config
+    from insta_core import config
 
     config._cache = None
     for path in ("/privacidade", "/exclusao-de-dados"):
@@ -178,8 +178,8 @@ def test_forget_user_removes_only_that_user(client):
     post(client, comment(comment_id="a1", username="Fulana"))
     post(client, comment(comment_id="a2", sender_id="777", username="outro"))
     post(client, message(mid="m9", sender_id="555"))
-    from insta_agent import store
-    from insta_agent.config import get_settings
+    from insta_core import store
+    from insta_core.config import get_settings
 
     assert store.forget_user(get_settings().db_path, "@fulana") == 1
     assert store.forget_user(get_settings().db_path, "555") == 1
@@ -187,7 +187,7 @@ def test_forget_user_removes_only_that_user(client):
 
 
 def test_media_route_serves_only_slide_jpegs(client, tmp_path, monkeypatch):
-    from insta_agent import config
+    from insta_core import config
 
     slides = tmp_path / "posts" / "meu-post" / "slides"
     slides.mkdir(parents=True)

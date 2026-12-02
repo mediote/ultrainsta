@@ -23,8 +23,8 @@ from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from . import agents, ai, graph, posts, slides, store, tracing
-from .config import get_settings
+from insta_core import agents, ai, graph, posts, slides, store, tracing
+from insta_core.config import get_settings
 
 admin_app = FastAPI(title="ui-insta-agent admin", docs_url=None, redoc_url=None, openapi_url=None)
 # Bloqueia DNS rebinding: só atende quando o navegador pediu localhost.

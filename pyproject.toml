@@ -1,34 +1,24 @@
 [project]
 name = "ui-insta-agent"
-version = "0.1.0"
-description = "Receptor de webhooks do Instagram (comentários e mensagens) para o app Meta 'ultra'"
+version = "0.2.0"
+description = "Plataforma de gestão de conteúdo para Instagram acelerada por IA"
 requires-python = ">=3.11"
-dependencies = [
-    "claude-agent-sdk>=0.2.189",
-    "fastapi[standard]>=0.115",
-    "httpx>=0.27",
-    "langchain-core>=1.0,<2.0",
-    "langfuse>=5.3.0",
-    "langgraph>=1.0,<2.0",
-    "pillow>=13.0.0",
-    "psycopg[binary]>=3.3.9",
-]
-
-[project.scripts]
-insta = "insta_agent.cli:main"
+dependencies = ["insta-core[ai,render]", "insta-api", "insta-webhooks", "insta-worker"]
 
 [dependency-groups]
 dev = ["pytest>=8"]
 
-[tool.fastapi]
-entrypoint = "insta_agent.main:app"
+[tool.uv]
+package = false
 
-[build-system]
-requires = ["hatchling"]
-build-backend = "hatchling.build"
+[tool.uv.workspace]
+members = ["packages/*", "services/*"]
 
-[tool.hatch.build.targets.wheel]
-packages = ["insta_agent"]
+[tool.uv.sources]
+insta-core = { workspace = true }
+insta-api = { workspace = true }
+insta-webhooks = { workspace = true }
+insta-worker = { workspace = true }
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

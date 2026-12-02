@@ -14,7 +14,7 @@ def env(tmp_path, monkeypatch):
         f"INSTAGRAM_BUSINESS_ACCOUNT_ID={ACCOUNT_ID}\nINSTAGRAM_DATA_DIR={tmp_path / 'data'}\n"
     )
     monkeypatch.setenv("INSTAGRAM_ENV_FILE", str(env_file))
-    from insta_agent import config
+    from insta_core import config
 
     post = tmp_path / "posts" / "meu-post"
     (post / "slides").mkdir(parents=True)
@@ -28,7 +28,7 @@ def env(tmp_path, monkeypatch):
 
 @pytest.fixture
 def client(env):
-    from insta_agent.admin import admin_app
+    from insta_api.main import admin_app
 
     return TestClient(admin_app)
 
@@ -36,7 +36,7 @@ def client(env):
 @pytest.fixture
 def graph(monkeypatch):
     """Nenhum teste fala com a Meta: toda chamada passa por aqui e fica registrada."""
-    from insta_agent import graph as real
+    from insta_core import graph as real
 
     calls = []
 
@@ -55,9 +55,9 @@ def graph(monkeypatch):
 
 
 def add_event(kind="comment", key="c1", username="alguem", sender="555", text="oi"):
-    from insta_agent import store
-    from insta_agent.config import get_settings
-    from insta_agent.events import Event
+    from insta_core import store
+    from insta_core.config import get_settings
+    from insta_core.events import Event
 
     event = Event(f"{kind}:{key}", kind, sender, username, text, "m1" if kind == "comment" else "", "", 1, False, "{}")
     store.insert_event(get_settings().db_path, event)
@@ -71,7 +71,7 @@ def test_rejects_foreign_host_header(client):
 
 
 def test_public_receiver_has_no_admin_routes(env):
-    from insta_agent.main import app
+    from insta_webhooks.main import app
 
     public = TestClient(app)
     for path in ("/api/status", "/api/events", "/api/posts", "/api/ai/options"):
@@ -117,7 +117,7 @@ def test_empty_reply_and_missing_event(client, graph):
 
 
 def test_meta_error_becomes_502_and_event_stays_pending(client, monkeypatch):
-    from insta_agent import graph as real
+    from insta_core import graph as real
 
     def boom(*a, **k):
         raise real.GraphError("Meta recusou (HTTP 400): fora da janela de 24 horas", 400)
@@ -149,7 +149,7 @@ def test_posts_caption_and_slide_file_safety(client):
 
 
 def test_publish_needs_confirmation_and_never_republishes(client, env, monkeypatch):
-    from insta_agent import graph as real
+    from insta_core import graph as real
 
     published = []
 
@@ -179,7 +179,7 @@ def sse_events(response):
 
 
 def test_ai_draft_streams_and_builds_context_without_sending_anything(client, graph, monkeypatch):
-    from insta_agent import ai
+    from insta_core import ai
 
     seen = {}
 
@@ -203,7 +203,7 @@ def test_ai_draft_streams_and_builds_context_without_sending_anything(client, gr
 
 
 def test_ai_draft_reports_errors_and_validates_input(client, graph, monkeypatch):
-    from insta_agent import ai
+    from insta_core import ai
 
     async def failing(*a, **k):
         raise ai.AIError("O Claude Code não está logado nesta máquina.")
@@ -229,7 +229,7 @@ CONTENT = {
 @pytest.fixture
 def fake_render(monkeypatch):
     """Sem navegador nos testes: registra o que seria renderizado e cria os arquivos."""
-    from insta_agent import slides
+    from insta_core import slides
 
     rendered = []
 
@@ -246,7 +246,7 @@ def fake_render(monkeypatch):
 
 
 def test_generate_creates_a_draft_and_never_publishes(client, graph, fake_render, monkeypatch):
-    from insta_agent import ai
+    from insta_core import ai
 
     async def fake_generate(topic, points, model, skills, instruction):
         assert (topic, points) == ("observabilidade de agentes", 3)
@@ -265,7 +265,7 @@ def test_generate_creates_a_draft_and_never_publishes(client, graph, fake_render
 
 
 def test_generate_validates_input_and_reports_ai_failure(client, fake_render, monkeypatch):
-    from insta_agent import ai
+    from insta_core import ai
 
     assert client.post("/api/posts/generate", json={"topic": "curto"}).status_code == 422
     assert client.post("/api/posts/generate", json={"topic": "um tema razoável", "points": 9}).status_code == 422
@@ -280,7 +280,7 @@ def test_generate_validates_input_and_reports_ai_failure(client, fake_render, mo
 
 
 def test_edit_slide_text_rerenders_and_is_locked_after_publish(client, env, fake_render, monkeypatch):
-    from insta_agent import graph as real
+    from insta_core import graph as real
 
     r = client.put("/api/posts/meu-post/content", json=CONTENT)
     assert r.status_code == 200 and len(r.json()["slides"]) == 5 and fake_render[-1][0] == "meu-post"
@@ -294,7 +294,7 @@ def test_edit_slide_text_rerenders_and_is_locked_after_publish(client, env, fake
 
 
 def test_delete_only_removes_confirmed_drafts(client, env, monkeypatch):
-    from insta_agent import graph as real
+    from insta_core import graph as real
 
     assert client.post("/api/posts/meu-post/delete", json={"confirm": "outro"}).status_code == 422
     assert (env / "posts" / "meu-post").is_dir()

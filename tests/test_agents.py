@@ -28,7 +28,7 @@ def client(tmp_path, monkeypatch):
     monkeypatch.setenv("INSTAGRAM_ENV_FILE", str(env_file))
     for name in ("LANGFUSE_PUBLIC_KEY", "LANGFUSE_SECRET_KEY", "LANGFUSE_BASE_URL", "LANGFUSE_HOST", "DATABASE_URL"):
         monkeypatch.delenv(name, raising=False)
-    from insta_agent.admin import admin_app
+    from insta_api.main import admin_app
 
     return TestClient(admin_app)
 
@@ -36,7 +36,7 @@ def client(tmp_path, monkeypatch):
 @pytest.fixture
 def world(monkeypatch):
     """IA e Instagram simulados. `sent` registra tudo o que SERIA enviado de verdade."""
-    from insta_agent import ai, graph
+    from insta_core import ai, graph
 
     state = {"triage": {"action": "reply", "intent": "dúvida", "reason": "pergunta simples"}, "reply": "Olá! Posso ajudar.", "sent": [], "prompts": []}
 
@@ -47,7 +47,7 @@ def world(monkeypatch):
 
     monkeypatch.setattr(ai, "complete", fake_complete)
     monkeypatch.setattr(ai, "auth_status", lambda: {"logged_in": True, "method": "api_key", "detail": "teste"})
-    from insta_agent import worker
+    from insta_worker import main as worker
 
     monkeypatch.setattr(worker, "_ai_checked_at", 0.0)
     monkeypatch.setattr(graph, "send_dm", lambda recipient, text: state["sent"].append(("dm", recipient, text)) or "mid-1")
@@ -58,9 +58,9 @@ def world(monkeypatch):
 def add_event(kind="message", key="m1", text="oi, vocês fazem consultoria?", sender="555", username="fulana", age=0):
     import time
 
-    from insta_agent import store
-    from insta_agent.config import get_settings
-    from insta_agent.events import Event
+    from insta_core import store
+    from insta_core.config import get_settings
+    from insta_core.events import Event
 
     db = get_settings().db_path
     store.insert_event(db, Event(f"{kind}:{key}", kind, sender, username, text, "m" if kind == "comment" else "", "", 1, False, "{}"))
@@ -72,7 +72,7 @@ def add_event(kind="message", key="m1", text="oi, vocês fazem consultoria?", se
 
 
 def tick():
-    from insta_agent import worker
+    from insta_worker import main as worker
 
     return asyncio.run(worker.tick())
 
@@ -192,7 +192,7 @@ def test_dry_run_test_endpoint_never_sends_and_is_marked_as_test(client, world):
 
 
 def test_ai_failure_becomes_a_recorded_error_and_goes_to_a_human(client, world, monkeypatch):
-    from insta_agent import ai
+    from insta_core import ai
 
     async def boom(*a, **k):
         raise ai.AIError("O Claude Code não está logado nesta máquina.")
@@ -207,7 +207,7 @@ def test_ai_failure_becomes_a_recorded_error_and_goes_to_a_human(client, world, 
 
 
 def test_meta_rejection_is_recorded_and_not_marked_as_replied(client, world, monkeypatch):
-    from insta_agent import graph
+    from insta_core import graph
 
     def refuse(recipient, text):
         raise graph.GraphError("Meta recusou (HTTP 400): fora da janela", 400)
@@ -236,7 +236,8 @@ def test_agent_crud_validation_and_state(client, world):
 
 
 def test_worker_without_ai_credential_leaves_events_untouched(client, world, monkeypatch):
-    from insta_agent import ai, worker
+    from insta_core import ai
+    from insta_worker import main as worker
 
     monkeypatch.setattr(ai, "auth_status", lambda: {"logged_in": False, "method": "none", "detail": "sem credencial"})
     monkeypatch.setattr(worker, "_ai_checked_at", 0.0)

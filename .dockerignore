@@ -2,10 +2,12 @@
 .git
 data
 posts
-web
+apps
+docs
+tests
 .env
 .env.*
 .playwright-mcp
-__pycache__
+.archify
+**/__pycache__
 .pytest_cache
-tests

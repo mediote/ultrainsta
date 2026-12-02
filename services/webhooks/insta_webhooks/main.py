@@ -15,9 +15,9 @@ from typing import Annotated
 from fastapi import BackgroundTasks, FastAPI, Header, HTTPException, Query, Request
 from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse
 
-from . import pages, posts, store
-from .config import Settings, get_settings
-from .events import parse_payload
+from insta_core import pages, posts, store
+from insta_core.config import Settings, get_settings
+from insta_core.events import parse_payload
 
 logger = logging.getLogger("insta_agent")
 if not logger.handlers:

@@ -66,7 +66,7 @@ O CLI só lê eventos e gerencia a assinatura. Não publica, não responde comen
 - Exclusão de dados: `https://capriciously-lawless-shae.ngrok-free.dev/exclusao-de-dados`
 
 Ficam em 404 até `COMPANY_NAME` e `PRIVACY_CONTACT_EMAIL` estarem no `.env`. O texto está em
-`insta_agent/pages.py`. Para atender um pedido de exclusão: `uv run insta forget <usuário>`.
+`packages/core/insta_core/pages.py`. Para atender um pedido de exclusão: `uv run insta forget <usuário>`.
 
 ## Publicar um carrossel
 

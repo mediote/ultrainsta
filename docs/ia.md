@@ -5,7 +5,7 @@ envia nada: você revisa e confirma.
 
 ## Como funciona
 
-- A API do painel usa o Claude Agent SDK (`insta_agent/ai.py`) e devolve o texto em streaming.
+- A API do painel usa o Claude Agent SDK (`packages/core/insta_core/ai.py`) e devolve o texto em streaming.
 - O agente roda **sem ferramentas**: `tools=[]`, sem servidores MCP (`strict_mcp_config`), sem carregar
   as configurações do usuário. Num teste com a configuração padrão, o SDK carregou todos os servidores MCP
   da máquina; por isso a configuração é fechada.
@@ -24,7 +24,7 @@ A IA **não consulta a internet**. O prompt manda não inventar números e lista
 publicar" tudo o que pode estar errado ou desatualizado. Essa lista é uma ajuda, não uma garantia: a
 conferência dos fatos continua sendo sua.
 
-As imagens são geradas no servidor por um Chromium headless (`insta_agent/slides.py`), com o texto sempre
+As imagens são geradas no servidor por um Chromium headless (`packages/core/insta_core/slides.py`), com o texto sempre
 escapado.
 
 ## Credenciais

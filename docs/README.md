@@ -9,6 +9,8 @@ por webhook, deixa você responder e publicar com confirmação, e gera rascunho
 | [Arquitetura (texto)](arquitetura.md) | Os mesmos componentes, com o papel de cada um e os fluxos principais. |
 | [Operação](operacao.md) | Subir, parar, atualizar, comandos do dia a dia e solução de problemas. |
 | [Segurança](seguranca.md) | O que fica exposto, o que protege o painel e onde ficam as credenciais. |
+| [Agentes](agentes.md) | Criar agentes que respondem sozinhos, como decidem e como acompanhar. |
+| [Roteiro](roteiro.md) | Fases planejadas para virar plataforma: organizações, várias contas, métricas, RAG, MCP, leads, WhatsApp. |
 | [IA no painel](ia.md) | Como os rascunhos são gerados, credenciais aceitas, modelos e skills. |
 
 ## Em uma página
@@ -19,4 +21,4 @@ por webhook, deixa você responder e publicar com confirmação, e gera rascunho
   (`:3791`), que não tem porta publicada.
 - **Nada sai sem confirmação.** Responder e publicar exigem um passo explícito na tela. A IA só devolve
   texto para o campo de edição.
-- **Tudo roda com `docker compose up -d`.** Cinco serviços: `db`, `receiver`, `admin`, `web`, `tunnel`.
+- **Tudo roda com `docker compose up -d`.** Seis serviços: `db`, `receiver`, `admin`, `worker`, `web`, `tunnel`.

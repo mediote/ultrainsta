@@ -7,5 +7,5 @@ data/
 *.log
 .archify/
 .playwright-mcp/
-web/node_modules/
-web/.next/
+apps/web/node_modules/
+apps/web/.next/
