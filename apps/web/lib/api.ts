@@ -130,10 +130,15 @@ export type DraftRequest = {
 
 export type Role = "viewer" | "editor" | "admin" | "owner";
 
+export type SessionAccount = { id: number; ig_user_id: string; username: string };
+
 export type Session = {
   user: { id: number; email: string; name: string; is_platform_admin: boolean };
   organization: { id: number; name: string };
   role: Role;
+  /** Contas do Instagram da organização e a que está em uso nesta sessão (null se não há nenhuma). */
+  accounts: SessionAccount[];
+  account: SessionAccount | null;
 };
 
 export type SecretStatus = { key: string; label: string; set: boolean; hint: string; updated_at: number | null };
@@ -142,7 +147,14 @@ export type OrgSettings = { organization: { id: number; name: string }; secrets:
 
 export type Member = { id: number; email: string; name: string; role: Role };
 
-export type Account = { id: number; ig_user_id: string; username: string; created_at: number | null };
+export type Account = {
+  id: number;
+  ig_user_id: string;
+  username: string;
+  created_at: number | null;
+  token_expires_at: number | null;
+  webhooks: boolean | null;
+};
 
 export type AuditEntry = { id: number; user_email: string; action: string; detail: string; created_at: number };
 

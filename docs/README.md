@@ -10,6 +10,7 @@ por webhook, deixa você responder e publicar com confirmação, e gera rascunho
 | [Operação](operacao.md) | Subir, parar, atualizar, comandos do dia a dia e solução de problemas. |
 | [Segurança](seguranca.md) | O que fica exposto, o que protege o painel e onde ficam as credenciais. |
 | [Organizações, login e administração](organizacoes.md) | Primeiro acesso, papéis, administração e como os dados ficam isolados. |
+| [Contas do Instagram](contas.md) | Várias contas por organização, login do Instagram, renovação de tokens. |
 | [Agentes](agentes.md) | Criar agentes que respondem sozinhos, como decidem e como acompanhar. |
 | [Roteiro](roteiro.md) | Fases planejadas para virar plataforma: organizações, várias contas, métricas, RAG, MCP, leads, WhatsApp. |
 | [IA no painel](ia.md) | Como os rascunhos são gerados, credenciais aceitas, modelos e skills. |

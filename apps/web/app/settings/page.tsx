@@ -31,6 +31,7 @@ const ACTIONS: Record<string, string> = {
   "member.remove": "Removeu um membro",
   "account.add": "Conectou uma conta",
   "account.remove": "Desconectou uma conta",
+  "account.reconnect": "Reconectou uma conta",
   "agent.create": "Criou um agente",
   "agent.update": "Alterou um agente",
   "agents.pause": "Pausou os agentes",
@@ -152,8 +153,14 @@ function SecretRow({ secret, onChanged }: { secret: SecretStatus; onChanged: () 
   );
 }
 
-function Accounts() {
+function Accounts({ session }: { session: Session }) {
   const { data, mutate } = useSWR<Account[]>("/api/settings/accounts", fetcher);
+  const connect = useAction();
+
+  async function connectWithInstagram() {
+    const result = await connect.run(() => fetcher<{ url: string }>("/api/settings/accounts/connect-url"));
+    if (result) window.location.assign(result.url); // sai para o Instagram; a volta cai em /settings/connect
+  }
   const [token, setToken] = useState("");
   const [adding, setAdding] = useState(false);
   const { busy, error, run } = useAction();
@@ -175,13 +182,18 @@ function Accounts() {
       {data ? (
         data.length ? (
           <ul className="divide-y divide-line rounded-xl border border-line bg-surface">
-            {data.map((account, index) => (
+            {data.map((account) => (
               <li key={account.id} className="flex flex-wrap items-center gap-3 px-4 py-3.5">
                 <div className="min-w-0 flex-1">
                   <p className="font-medium">{account.username ? `@${account.username}` : `Conta ${account.ig_user_id}`}</p>
-                  <p className="tnum text-sm text-muted">ID {account.ig_user_id}</p>
+                  <p className="tnum text-sm text-muted">
+                    ID {account.ig_user_id}
+                    {account.token_expires_at
+                      ? ` · acesso válido até ${formatWhen(account.token_expires_at)}, renovado automaticamente`
+                      : " · conectada por token colado, sem renovação automática"}
+                  </p>
                 </div>
-                {index === 0 ? <Badge tone="ok">Em uso</Badge> : <Badge>Conectada</Badge>}
+                {account.id === session.account?.id ? <Badge tone="ok">Em uso</Badge> : <Badge>Conectada</Badge>}
                 <Button variant="ghost" disabled={busy} onClick={() => remove(account.id)}>
                   Desconectar
                 </Button>
@@ -215,10 +227,18 @@ function Accounts() {
           </div>
         </div>
       ) : (
-        <Button onClick={() => setAdding(true)}>Conectar conta por token</Button>
+        <div className="flex flex-wrap gap-2">
+          <Button variant="primary" loading={connect.busy} onClick={connectWithInstagram}>
+            Conectar com o Instagram
+          </Button>
+          <Button onClick={() => setAdding(true)}>Conectar por token</Button>
+        </div>
       )}
       {error ? <ErrorNote message={error} /> : null}
-      <p className="text-xs text-muted">Por enquanto a plataforma opera a primeira conta conectada. O seletor de contas vem na próxima fase.</p>
+      {connect.error ? <ErrorNote message={connect.error} /> : null}
+      <p className="text-xs text-muted">
+        Cada conta tem caixa de entrada, agentes e posts próprios. Troque a conta em uso no menu lateral.
+      </p>
     </>
   );
 }
@@ -366,7 +386,7 @@ export default function SettingsPage() {
           </Section>
 
           <Section id="accounts" title="Contas do Instagram" description="Perfis profissionais que esta organização opera. Os webhooks de cada conta chegam só para a organização que a conectou.">
-            <Accounts />
+            <Accounts session={session} />
           </Section>
 
           <Section id="ai" title="Inteligência artificial" description="Credencial usada nos rascunhos, na geração de posts e pelos agentes desta organização.">

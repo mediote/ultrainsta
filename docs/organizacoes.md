@@ -29,9 +29,8 @@ entra quando a plataforma tiver URL pública fixa.
 Em **Administração** (administradores e donos):
 
 - **Organização:** nome exibido na navegação.
-- **Contas do Instagram:** conectar por token (conferido na Meta e guardado cifrado) e desconectar. Por
-  enquanto a plataforma opera a primeira conta conectada; o seletor de contas e a conexão por login do
-  Instagram vêm na Fase 2.
+- **Contas do Instagram:** conectar pelo login do Instagram ou por token, e desconectar. Detalhes em
+  [contas.md](contas.md).
 - **Inteligência artificial:** chave de API da Anthropic ou token de assinatura Claude da organização. É a
   credencial usada pelos rascunhos, pela geração de posts e pelos agentes daquela organização.
 - **Membros:** incluir com papel e senha provisória, remover.
@@ -58,7 +57,7 @@ Segredos são somente escrita: depois de salvos, a interface mostra só os quatr
    código falha em vez de consultar tudo.
 3. **Banco:** no PostgreSQL, as tabelas de domínio têm Row-Level Security, e as conexões da aplicação
    rodam com um papel sem privilégios (`insta_app`). Mesmo uma consulta sem filtro só vê a organização ativa.
-4. **Arquivos:** os posts ficam em `posts/<id da organização>/`.
+4. **Arquivos:** os posts ficam em `posts/<organização>/<conta>/`.
 5. **Webhooks:** cada entrega é atribuída à organização que conectou a conta; entregas de contas
    desconhecidas são descartadas.
 

@@ -9,7 +9,7 @@ serviços separados por responsabilidade com um banco só.
 | --- | --- | --- |
 | 0 | Controle de versão, monorepo, uma imagem por serviço | Concluída |
 | 1 | Organizações e papéis, login local, área de administração, segredos cifrados, auditoria | Concluída (login com Google, Microsoft e Meta fica para quando houver URL fixa) |
-| 2 | Várias contas do Instagram conectadas por OAuth, webhooks roteados por conta | A fazer |
+| 2 | Várias contas do Instagram conectadas por OAuth, webhooks roteados por conta | Concluída (tema visual por conta ficou para a fase de marca) |
 | 3 | Dashboard de métricas (contas, posts e agentes) | A fazer |
 | 4 | Vários provedores de IA (Anthropic, OpenAI, Google) com chaves por organização | A fazer |
 | 5 | RAG: base de conhecimento por organização, usada pelos agentes e na geração de posts | A fazer |

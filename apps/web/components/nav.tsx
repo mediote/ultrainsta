@@ -24,6 +24,12 @@ export function Nav() {
   const canAdminister = session?.role === "admin" || session?.role === "owner";
   const links = canAdminister ? [...LINKS, { href: "/settings", label: "Administração", icon: Settings }] : LINKS;
 
+  async function switchAccount(accountId: number) {
+    await post("/api/accounts/select", { account_id: accountId });
+    // Recarga completa: caixa de entrada, agentes e posts em memória são da conta anterior.
+    window.location.reload();
+  }
+
   async function logout() {
     await post("/api/auth/logout").catch(() => undefined);
     // Recarga completa de propósito: zera os dados em memória da sessão que acabou.
@@ -38,6 +44,31 @@ export function Nav() {
           {session?.organization.name ?? "Painel do Instagram"}
           <span className="hidden text-xs font-normal text-muted md:block">Gestão de conteúdo</span>
         </p>
+        {session && session.accounts.length > 0 ? (
+          <div className="hidden min-w-0 md:mt-4 md:block">
+            <label htmlFor="account-switcher" className="mb-1 block text-xs text-muted">
+              Conta do Instagram
+            </label>
+            {session.accounts.length > 1 ? (
+              <select
+                id="account-switcher"
+                value={session.account?.id ?? ""}
+                onChange={(e) => void switchAccount(Number(e.target.value))}
+                className="h-9 w-full rounded-lg border border-line-strong bg-surface px-2 text-sm"
+              >
+                {session.accounts.map((account) => (
+                  <option key={account.id} value={account.id}>
+                    {account.username ? `@${account.username}` : account.ig_user_id}
+                  </option>
+                ))}
+              </select>
+            ) : (
+              <p id="account-switcher" className="truncate text-sm font-medium">
+                {session.account?.username ? `@${session.account.username}` : session.account?.ig_user_id}
+              </p>
+            )}
+          </div>
+        ) : null}
         <nav aria-label="Seções" className="flex min-w-0 flex-1 gap-1 overflow-x-auto md:mt-6 md:flex-col">
           {links.map(({ href, label, icon: Icon }) => {
             const active = href === "/" ? pathname === "/" : pathname.startsWith(href);

@@ -19,7 +19,8 @@ serviços que o usam: `docker compose up -d receiver admin`.
 | Variável | Uso |
 | --- | --- |
 | `INSTAGRAM_ACCESS_TOKEN` | Chamadas à API do Instagram. Expira no fim de janeiro de 2027. |
-| `INSTAGRAM_APP_SECRET` | Valida a assinatura dos webhooks. |
+| `INSTAGRAM_APP_ID` | ID do app do Instagram, para o login do Instagram. |
+| `INSTAGRAM_APP_SECRET` | Valida a assinatura dos webhooks e troca o código do login. |
 | `INSTAGRAM_VERIFY_TOKEN` | Token de verificação cadastrado no painel da Meta. |
 | `INSTAGRAM_BUSINESS_ACCOUNT_ID` | Conta profissional. |
 | `COMPANY_NAME`, `PRIVACY_CONTACT_EMAIL` | Mostrados nas páginas legais. |
@@ -74,7 +75,7 @@ Não rode os dois modos ao mesmo tempo: usam as mesmas portas e o mesmo domínio
 ## Testes
 
 ```sh
-uv run pytest                              # backend (73 testes, sem rede)
+uv run pytest                              # backend (100 testes, sem rede)
 cd apps/web && npm run typecheck && npm run lint
 ```
 
