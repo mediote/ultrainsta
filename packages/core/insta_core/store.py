@@ -59,6 +59,9 @@ KEYED_TABLES = [
     "CREATE TABLE IF NOT EXISTS memberships (org_id BIGINT NOT NULL, user_id BIGINT NOT NULL, role TEXT NOT NULL, PRIMARY KEY (org_id, user_id))",
     "CREATE TABLE IF NOT EXISTS sessions (token_hash TEXT PRIMARY KEY, user_id BIGINT NOT NULL, org_id BIGINT NOT NULL, created_at BIGINT NOT NULL, expires_at BIGINT NOT NULL)",
     "CREATE TABLE IF NOT EXISTS login_attempts (email TEXT NOT NULL, created_at BIGINT NOT NULL)",
+    "CREATE TABLE IF NOT EXISTS account_daily (org_id BIGINT NOT NULL, account_id BIGINT NOT NULL, day TEXT NOT NULL, "
+    "followers BIGINT, media_count BIGINT, reach BIGINT, views BIGINT, interactions BIGINT, engaged BIGINT, "
+    "updated_at BIGINT NOT NULL, PRIMARY KEY (account_id, day))",
     "CREATE TABLE IF NOT EXISTS org_settings (org_id BIGINT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, PRIMARY KEY (org_id, key))",
     "CREATE TABLE IF NOT EXISTS org_secrets (org_id BIGINT NOT NULL, key TEXT NOT NULL, value_enc TEXT NOT NULL, hint TEXT NOT NULL DEFAULT '', updated_at BIGINT NOT NULL, PRIMARY KEY (org_id, key))",
 ]
@@ -71,7 +74,7 @@ ADDED_COLUMNS = {
     "instagram_accounts": ["token_expires_at BIGINT", "disconnected_at BIGINT"],
 }
 # Tabelas cujo conteúdo é de uma organização: filtro na consulta e RLS no PostgreSQL.
-ORG_TABLES = ("events", "agents", "agent_runs", "org_settings", "org_secrets", "audit_log")
+ORG_TABLES = ("events", "agents", "agent_runs", "org_settings", "org_secrets", "audit_log", "account_daily")
 INDEXES = [
     "CREATE INDEX IF NOT EXISTS events_org_status_idx ON events (org_id, status, id)",
     "CREATE INDEX IF NOT EXISTS agent_runs_org_created_idx ON agent_runs (org_id, created_at DESC)",
@@ -778,3 +781,63 @@ def check_isolation(db_path: Path) -> list[str]:
             except Exception:
                 pass  # recusado pela política, como deve ser
     return problems
+
+
+# ── métricas diárias da conta ───────────────────────────────────────────────
+
+DAILY_FIELDS = ("followers", "media_count", "reach", "views", "interactions", "engaged")
+
+
+def upsert_daily(db_path: Path, day: str, **values: int | None) -> None:
+    """Grava as métricas de um dia da conta ativa. Um valor None não apaga o que já se sabia."""
+    unknown = set(values) - set(DAILY_FIELDS)
+    if unknown:
+        raise ValueError(f"métricas desconhecidas: {sorted(unknown)}")
+    account_id = _require_account()
+    row = [values.get(field) for field in DAILY_FIELDS]
+    keep = ", ".join(f"{field} = COALESCE(excluded.{field}, account_daily.{field})" for field in DAILY_FIELDS)
+    with connect(db_path) as db:
+        db.execute(
+            f"INSERT INTO account_daily (org_id, account_id, day, {', '.join(DAILY_FIELDS)}, updated_at) "
+            f"VALUES (?, ?, ?, {', '.join('?' * len(DAILY_FIELDS))}, ?) "
+            f"ON CONFLICT (account_id, day) DO UPDATE SET {keep}, updated_at = excluded.updated_at",
+            (_org(), account_id, day, *row, int(time.time())),
+        )
+
+
+def list_daily(db_path: Path, since_day: str) -> list[Row]:
+    with connect(db_path) as db:
+        return db.execute(
+            "SELECT * FROM account_daily WHERE org_id = ? AND account_id = ? AND day >= ? ORDER BY day",
+            (_org(), _acct(), since_day),
+        ).fetchall()
+
+
+def first_daily(db_path: Path) -> str | None:
+    """Primeiro dia em que o painel registrou os seguidores da conta ativa (o alcance tem histórico na Meta)."""
+    with connect(db_path) as db:
+        row = db.execute(
+            "SELECT MIN(day) AS day FROM account_daily WHERE org_id = ? AND account_id = ? AND followers IS NOT NULL",
+            (_org(), _acct()),
+        ).fetchone()
+        return row["day"] if row else None
+
+
+def events_since(db_path: Path, since: int) -> list[Row]:
+    """Eventos recebidos ou respondidos desde `since` (só os campos que as métricas usam)."""
+    with connect(db_path) as db:
+        return db.execute(
+            "SELECT kind, received_at, replied_at FROM events "
+            "WHERE org_id = ? AND account_id = ? AND (received_at >= ? OR replied_at >= ?)",
+            (_org(), _acct(), since, since),
+        ).fetchall()
+
+
+def runs_since(db_path: Path, since: int) -> list[Row]:
+    """Execuções reais (não testes) dos agentes desde `since`."""
+    with connect(db_path) as db:
+        return db.execute(
+            "SELECT agent_name, outcome, cost_usd, duration_ms, created_at FROM agent_runs "
+            "WHERE org_id = ? AND account_id = ? AND dry_run = 0 AND created_at >= ?",
+            (_org(), _acct(), since),
+        ).fetchall()

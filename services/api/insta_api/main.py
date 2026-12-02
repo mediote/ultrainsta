@@ -23,7 +23,7 @@ from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from insta_core import agents, ai, auth, crypto, graph, oauth, posts, slides, store, tenancy, tracing
+from insta_core import agents, ai, auth, crypto, graph, metrics, oauth, posts, slides, store, tenancy, tracing
 from insta_core.config import get_settings
 
 admin_app = FastAPI(title="ui-insta-agent admin", docs_url=None, redoc_url=None, openapi_url=None)
@@ -589,6 +589,15 @@ def list_media(limit: Annotated[int, Query(ge=1, le=30)] = 12) -> list[MediaOut]
         )
         for item in items
     ]
+
+
+# ── painel de métricas ──────────────────────────────────────────────────────
+
+
+@admin_app.get("/api/dashboard")
+def dashboard(days: Annotated[int, Query(ge=1, le=90)] = 30) -> dict:
+    """Métricas da conta em uso no período, com o período anterior para comparação."""
+    return metrics.dashboard(days)
 
 
 # ── IA ─────────────────────────────────────────────────────────────────────

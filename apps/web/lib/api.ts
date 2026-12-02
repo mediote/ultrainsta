@@ -158,6 +158,32 @@ export type Account = {
 
 export type AuditEntry = { id: number; user_email: string; action: string; detail: string; created_at: number };
 
+export type Compared<T = number> = { value: T | null; previous: T | null };
+
+export type DashboardDay = {
+  day: string;
+  followers: number | null;
+  reach: number | null;
+  views: number | null;
+  interactions: number | null;
+  received: number;
+  replied: number;
+  by_kind: Record<string, number>;
+  outcomes: Record<string, number>;
+};
+
+export type AgentStats = { agent: string; runs: number; replied: number; escalated: number; errors: number; cost: number; avg_seconds: number };
+
+export type Dashboard = {
+  days: string[];
+  followers: { now: number | null; change: number | null; since: string | null };
+  totals: Record<"reach" | "views" | "interactions" | "received" | "replied" | "agent_replied" | "ai_cost", Compared>;
+  median_reply_seconds: number | null;
+  series: DashboardDay[];
+  agents: AgentStats[];
+  collecting_since: string | null;
+};
+
 export const ROLE_LABELS: Record<Role, string> = { viewer: "Leitor", editor: "Editor", admin: "Administrador", owner: "Dono" };
 
 export class ApiError extends Error {

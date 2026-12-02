@@ -1,6 +1,6 @@
 "use client";
 
-import { Activity, Bot, ChartNoAxesColumn, Images, Inbox, ListTree, LogOut, Settings } from "lucide-react";
+import { Activity, Bot, ChartLine, ChartNoAxesColumn, Images, Inbox, ListTree, LogOut, Settings } from "lucide-react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import useSWR from "swr";
@@ -9,6 +9,7 @@ import { fetcher, post, ROLE_LABELS, type Session, type Status } from "@/lib/api
 
 const LINKS = [
   { href: "/", label: "Status", icon: Activity },
+  { href: "/dashboard", label: "Painel", icon: ChartLine },
   { href: "/inbox", label: "Caixa de entrada", icon: Inbox },
   { href: "/agents", label: "Agentes", icon: Bot },
   { href: "/activity", label: "Atividade", icon: ListTree },
@@ -69,7 +70,7 @@ export function Nav() {
             )}
           </div>
         ) : null}
-        <nav aria-label="Seções" className="flex min-w-0 flex-1 gap-1 overflow-x-auto md:mt-6 md:flex-col">
+        <nav aria-label="Seções" className="relative flex min-w-0 flex-1 gap-1 overflow-x-auto md:mt-6 md:flex-col">
           {links.map(({ href, label, icon: Icon }) => {
             const active = href === "/" ? pathname === "/" : pathname.startsWith(href);
             return (

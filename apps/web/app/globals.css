@@ -17,6 +17,12 @@
   --danger-soft: #fbe9e7;
   --warn: #8a5a00;
   --warn-soft: #fbf0d6;
+  /* Séries dos gráficos, em ordem fixa (validadas contra a superfície clara e a escura). */
+  --series-1: #2a78d6;
+  --series-2: #eb6834;
+  --series-3: #1baf7a;
+  --series-4: #eda100;
+  --series-5: #e87ba4;
 }
 
 @media (prefers-color-scheme: dark) {
@@ -36,6 +42,11 @@
     --danger-soft: #3a1714;
     --warn: #f0c060;
     --warn-soft: #33270b;
+    --series-1: #3987e5;
+    --series-2: #d95926;
+    --series-3: #199e70;
+    --series-4: #c98500;
+    --series-5: #d55181;
   }
 }
 

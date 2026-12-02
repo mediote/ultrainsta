@@ -13,7 +13,7 @@ import logging
 import signal
 import time
 
-from insta_core import agents, ai, oauth, store, tenancy
+from insta_core import agents, ai, metrics, oauth, store, tenancy
 from insta_core.config import get_settings
 
 POLL_SECONDS = 3
@@ -124,6 +124,35 @@ async def refresh_tokens() -> int:
     return renewed
 
 
+COLLECT_EVERY_SECONDS = 6 * 3600
+
+_collected_at: dict[int, float] = {}  # conta -> última coleta de métricas
+
+
+async def collect_metrics() -> int:
+    """Coleta as métricas de cada conta algumas vezes por dia (o dia corrente vai sendo atualizado)."""
+    db = get_settings().db_path
+    collected = 0
+    for org_id in store.list_org_ids(db):
+        with tenancy.org_scope(org_id):
+            try:
+                account_ids = [account["id"] for account in store.list_accounts(db)]
+            except Exception:
+                logger.exception("falha ao listar contas da organização %s", org_id)
+                continue
+        for account_id in account_ids:
+            if time.time() - _collected_at.get(account_id, 0.0) < COLLECT_EVERY_SECONDS:
+                continue
+            _collected_at[account_id] = time.time()
+            with tenancy.account_scope(org_id, account_id):
+                try:
+                    await asyncio.to_thread(metrics.collect)
+                    collected += 1
+                except Exception:
+                    logger.exception("falha ao coletar métricas da conta %s (org %s)", account_id, org_id)
+    return collected
+
+
 async def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     stop = asyncio.Event()
@@ -135,6 +164,7 @@ async def main() -> None:
         try:
             await tick()
             await refresh_tokens()
+            await collect_metrics()
         except Exception:
             logger.exception("falha no ciclo do worker")
         try:
