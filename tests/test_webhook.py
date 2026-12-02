@@ -17,6 +17,7 @@ def client(env):
     from insta_webhooks.main import app
 
     tenancy.set_org(1)
+    tenancy.set_account(1)
     return TestClient(app)
 
 
@@ -182,15 +183,15 @@ def test_forget_user_removes_only_that_user(client):
 def test_media_route_serves_only_slide_jpegs(client, tmp_path, monkeypatch):
     from insta_core import config
 
-    slides = tmp_path / "posts" / "1" / "meu-post" / "slides"
+    slides = tmp_path / "posts" / "1" / "1" / "meu-post" / "slides"
     slides.mkdir(parents=True)
     (slides / "slide-01.jpg").write_bytes(b"\xff\xd8\xff")
     (slides / "slide-01.html").write_text("x")
-    (tmp_path / "posts" / "1" / "meu-post" / "caption.txt").write_text("segredo")
+    (tmp_path / "posts" / "1" / "1" / "meu-post" / "caption.txt").write_text("segredo")
 
-    r = client.get("/media/1/meu-post/slide-01.jpg")
+    r = client.get("/media/1/1/meu-post/slide-01.jpg")
     assert r.status_code == 200 and r.headers["content-type"] == "image/jpeg"
-    for path in ("/media/1/meu-post/slide-01.html", "/media/1/meu-post/caption.txt", "/media/1/meu-post/nao-existe.jpg",
-                 "/media/1/..%2f..%2f.env/x.jpg", "/media/1/meu-post/..%2fcaption.jpg", "/media/2/meu-post/slide-01.jpg",
+    for path in ("/media/1/1/meu-post/slide-01.html", "/media/1/1/meu-post/caption.txt", "/media/1/1/meu-post/nao-existe.jpg",
+                 "/media/1/1/..%2f..%2f.env/x.jpg", "/media/1/1/meu-post/..%2fcaption.jpg", "/media/2/1/meu-post/slide-01.jpg", "/media/1/2/meu-post/slide-01.jpg", "/media/1/meu-post/slide-01.jpg",
                  "/media/meu-post/slide-01.jpg"):
         assert client.get(path).status_code == 404, path

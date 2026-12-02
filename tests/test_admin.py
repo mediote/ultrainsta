@@ -9,7 +9,7 @@ ACCOUNT_ID = "17841448417907249"
 @pytest.fixture(autouse=True)
 def post_folder(env):
     """Um post de exemplo na pasta da organização inicial."""
-    post = env / "posts" / "1" / "meu-post"
+    post = env / "posts" / "1" / "1" / "meu-post"
     (post / "slides").mkdir(parents=True)
     for i in (1, 2):
         (post / "slides" / f"slide-0{i}.jpg").write_bytes(b"\xff\xd8\xff")
@@ -148,7 +148,7 @@ def test_publish_needs_confirmation_and_never_republishes(client, env, monkeypat
     assert published == []
     r = client.post("/api/posts/meu-post/publish", json={"confirm": "meu-post"})
     assert r.status_code == 200 and r.json()["published"]["media_id"] == "123"
-    assert json.loads((env / "posts" / "1" / "meu-post" / "published.json").read_text())["permalink"].endswith("/p/x/")
+    assert json.loads((env / "posts" / "1" / "1" / "meu-post" / "published.json").read_text())["permalink"].endswith("/p/x/")
     assert client.post("/api/posts/meu-post/publish", json={"confirm": "meu-post"}).status_code == 409
     assert client.put("/api/posts/meu-post/caption", json={"text": "tarde demais"}).status_code == 409
     assert published == ["meu-post"]
@@ -218,7 +218,7 @@ def fake_render(monkeypatch):
 
     rendered = []
 
-    def render(post_dir, content):
+    def render(post_dir, content, handle=""):
         rendered.append((post_dir.name, content))
         (post_dir / "slides").mkdir(exist_ok=True)
         names = [f"slide-{i:02d}.jpg" for i in range(1, len(content.points) + 3)]
@@ -282,10 +282,10 @@ def test_delete_only_removes_confirmed_drafts(client, env, monkeypatch):
     from insta_core import graph as real
 
     assert client.post("/api/posts/meu-post/delete", json={"confirm": "outro"}).status_code == 422
-    assert (env / "posts" / "1" / "meu-post").is_dir()
-    (env / "posts" / "1" / "publicado").mkdir()
-    (env / "posts" / "1" / "publicado" / "published.json").write_text("{}")
+    assert (env / "posts" / "1" / "1" / "meu-post").is_dir()
+    (env / "posts" / "1" / "1" / "publicado").mkdir()
+    (env / "posts" / "1" / "1" / "publicado" / "published.json").write_text("{}")
     assert client.post("/api/posts/publicado/delete", json={"confirm": "publicado"}).status_code == 409
     assert client.post("/api/posts/..%2f..%2fdata/delete", json={"confirm": "../../data"}).status_code == 404
     assert client.post("/api/posts/meu-post/delete", json={"confirm": "meu-post"}).json() == {"deleted": True}
-    assert not (env / "posts" / "1" / "meu-post").exists() and (env / "posts" / "1" / "publicado").is_dir()
+    assert not (env / "posts" / "1" / "1" / "meu-post").exists() and (env / "posts" / "1" / "1" / "publicado").is_dir()

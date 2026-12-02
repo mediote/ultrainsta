@@ -54,6 +54,8 @@ class Settings:
     admin_hosts: list[str]
     database_url: str
     secret_key: str
+    instagram_app_id: str
+    panel_url: str
     cookie_secure: bool
     signup_open: bool
     langfuse_public_key: str
@@ -136,6 +138,8 @@ def get_settings() -> Settings:
         receiver_url=get("INSTA_RECEIVER_URL", f"http://127.0.0.1:{get('INSTAGRAM_PORT', '3790')}").rstrip("/"),
         database_url=get("DATABASE_URL"),
         secret_key=get("INSTA_SECRET_KEY"),
+        instagram_app_id=get("INSTAGRAM_APP_ID"),
+        panel_url=get("INSTA_PANEL_URL", "http://127.0.0.1:3000").rstrip("/"),
         cookie_secure=get("INSTA_COOKIE_SECURE", "0") == "1",
         signup_open=get("INSTA_SIGNUP_OPEN", "1") == "1",
         langfuse_public_key=get("LANGFUSE_PUBLIC_KEY"),

@@ -13,8 +13,11 @@ from pathlib import Path
 from . import config, tenancy
 
 def _root() -> Path:
-    """Pasta de posts da organização ativa: posts/<id da organização>/."""
-    return config.POSTS_DIR / str(tenancy.current_org())
+    """Pasta de posts da conta ativa: posts/<organização>/<conta>/."""
+    account_id = tenancy.current_account()
+    if account_id is None:
+        raise PostError("conecte uma conta do Instagram antes de criar posts")
+    return config.POSTS_DIR / str(tenancy.current_org()) / str(account_id)
 
 
 SAFE_NAME = re.compile(r"^[a-z0-9][a-z0-9-]*$")
@@ -87,7 +90,7 @@ def get_post(name: str) -> Post:
 
 
 def list_posts() -> list[Post]:
-    if not _root().is_dir():
+    if tenancy.current_account() is None or not _root().is_dir():
         return []
     names = sorted((p.name for p in _root().iterdir() if p.is_dir() and SAFE_NAME.match(p.name)), reverse=True)
     return [get_post(name) for name in names]

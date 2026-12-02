@@ -155,7 +155,8 @@ def carousel_urls(post_dir: Path) -> tuple[list[str], str]:
         raise GraphError(f"um carrossel precisa de 2 a 10 imagens; achei {len(images)}")
     if len(caption) > 2200:
         raise GraphError(f"legenda com {len(caption)} caracteres; o limite é 2200")
-    urls = [f"{s.public_base}/media/{post_dir.parent.name}/{post_dir.name}/{image.name}" for image in images]
+    org_dir, account_dir = post_dir.parent.parent.name, post_dir.parent.name
+    urls = [f"{s.public_base}/media/{org_dir}/{account_dir}/{post_dir.name}/{image.name}" for image in images]
     for url in urls:  # a Meta precisa conseguir baixar cada imagem
         try:
             r = httpx.get(url, headers={"User-Agent": "facebookexternalhit/1.1"}, timeout=30)

@@ -40,7 +40,8 @@ def test_signup_logs_in_and_first_user_inherits_the_initial_organization(env):
     assert cookie and len(cookie) >= 40
     # a organização inicial já tem a conta do .env
     accounts = client.get("/api/settings/accounts").json()
-    assert [a["ig_user_id"] for a in accounts] == [ACCOUNT_ID] and "token" not in str(accounts).lower()
+    assert [a["ig_user_id"] for a in accounts] == [ACCOUNT_ID] and "token-de-teste" not in str(accounts)
+    assert not any("enc" in key or key == "token" for key in accounts[0])
 
 
 def test_login_logout_and_wrong_password(env):
@@ -131,7 +132,7 @@ def test_organization_without_account_cannot_call_instagram(two_orgs, monkeypatc
 
 def test_posts_are_separate_folders_per_organization(two_orgs, env):
     client, other, _ = two_orgs
-    post = env / "posts" / "1" / "meu-post" / "slides"
+    post = env / "posts" / "1" / "1" / "meu-post" / "slides"
     post.mkdir(parents=True)
     (post / "slide-01.jpg").write_bytes(b"\xff\xd8\xff")
     assert [p["name"] for p in client.get("/api/posts").json()] == ["meu-post"]

@@ -65,8 +65,10 @@ KEYED_TABLES = [
 # Colunas acrescentadas a tabelas que já existiam em bancos antigos.
 ADDED_COLUMNS = {
     "events": ["agent_state TEXT", "draft_text TEXT", "needs_human INTEGER", "agent_reason TEXT", "org_id BIGINT", "account_id BIGINT"],
-    "agents": ["org_id BIGINT"],
-    "agent_runs": ["org_id BIGINT"],
+    "agents": ["org_id BIGINT", "account_id BIGINT"],
+    "agent_runs": ["org_id BIGINT", "account_id BIGINT"],
+    "sessions": ["account_id BIGINT"],
+    "instagram_accounts": ["token_expires_at BIGINT"],
 }
 # Tabelas cujo conteúdo é de uma organização: filtro na consulta e RLS no PostgreSQL.
 ORG_TABLES = ("events", "agents", "agent_runs", "org_settings", "org_secrets", "audit_log")
@@ -122,7 +124,7 @@ def _migrate(db: _Database) -> None:
         name = get_settings().company_name or "Organização inicial"
         first = db.execute("INSERT INTO organizations (name, created_at) VALUES (?, ?) RETURNING id", (name, int(time.time()))).fetchone()
     first_org = first["id"]
-    for table in ADDED_COLUMNS:
+    for table in ("events", "agents", "agent_runs"):
         db.execute(f"UPDATE {table} SET org_id = ? WHERE org_id IS NULL", (first_org,))
     legacy_pause = db.execute("SELECT value FROM settings WHERE key = 'agents_paused'").fetchone()
     if legacy_pause:
@@ -150,6 +152,17 @@ def _migrate(db: _Database) -> None:
             )
         db.execute("INSERT INTO settings (key, value) VALUES ('env_account_migrated', '1') ON CONFLICT (key) DO NOTHING")
 
+    # Dados de antes das várias contas pertencem à primeira conta da organização.
+    for table in ("events", "agents", "agent_runs"):
+        db.execute(
+            f"UPDATE {table} SET account_id = (SELECT MIN(a.id) FROM instagram_accounts a WHERE a.org_id = {table}.org_id) "
+            "WHERE account_id IS NULL"
+        )
+    first_accounts = {
+        row["org_id"]: row["account_id"]
+        for row in db.execute("SELECT org_id, MIN(id) AS account_id FROM instagram_accounts GROUP BY org_id").fetchall()
+    }
+
     for statement in INDEXES:
         db.execute(statement)
     if db.postgres:
@@ -171,23 +184,36 @@ def _migrate(db: _Database) -> None:
                 "USING (org_id = NULLIF(current_setting('app.org_id', true), '')::bigint) "
                 "WITH CHECK (org_id = NULLIF(current_setting('app.org_id', true), '')::bigint)"
             )
-    _move_legacy_posts(first_org)
+    _move_legacy_posts(first_org, first_accounts)
 
 
-def _move_legacy_posts(first_org: int) -> None:
-    """posts/<nome> (um dono só) vira posts/<organização>/<nome>."""
+def _move(source: Path, target: Path) -> None:
+    try:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if not target.exists():
+            shutil.move(str(source), str(target))
+    except OSError:
+        pass  # outro serviço moveu ao mesmo tempo
+
+
+def _move_legacy_posts(first_org: int, first_accounts: dict[int, int]) -> None:
+    """Traz pastas antigas para posts/<organização>/<conta>/<nome>.
+
+    Pastas com nome numérico são níveis (organização, conta); as demais são posts.
+    """
     root = config.POSTS_DIR
     if not root.is_dir():
         return
-    for folder in root.iterdir():
+    for folder in list(root.iterdir()):  # de quando havia um dono só: posts/<nome>
         if folder.is_dir() and not folder.name.isdigit():
-            target = root / str(first_org) / folder.name
-            try:
-                target.parent.mkdir(parents=True, exist_ok=True)
-                if not target.exists():
-                    shutil.move(str(folder), str(target))
-            except OSError:
-                pass  # outro serviço moveu ao mesmo tempo
+            _move(folder, root / str(first_org) / folder.name)
+    for org_dir in root.iterdir():  # de quando havia uma conta por organização: posts/<org>/<nome>
+        account_id = first_accounts.get(int(org_dir.name)) if org_dir.name.isdigit() else None
+        if account_id is None or not org_dir.is_dir():
+            continue
+        for folder in list(org_dir.iterdir()):
+            if folder.is_dir() and not folder.name.isdigit():
+                _move(folder, org_dir / str(account_id) / folder.name)
 
 
 @contextmanager
@@ -231,6 +257,22 @@ def _org() -> int:
     return tenancy.current_org()
 
 
+def _acct() -> int | None:
+    """Conta ativa. Com None as consultas não acham nada (account_id = NULL nunca é verdadeiro)."""
+    return tenancy.current_account()
+
+
+def _require_account() -> int:
+    account_id = tenancy.current_account()
+    if account_id is None:
+        raise NoAccountError("conecte uma conta do Instagram antes de continuar")
+    return account_id
+
+
+class NoAccountError(RuntimeError):
+    """Operação que precisa de uma conta do Instagram, numa organização sem conta ativa."""
+
+
 # ── eventos ─────────────────────────────────────────────────────────────────
 
 
@@ -243,7 +285,7 @@ def insert_event(db_path: Path, event: Event, account_id: int | None = None) -> 
                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                ON CONFLICT (event_key) DO NOTHING""",
             (
-                _org(), account_id, event.key, event.kind, event.sender_id, event.username, event.text,
+                _org(), account_id if account_id is not None else _acct(), event.key, event.kind, event.sender_id, event.username, event.text,
                 event.media_id, event.parent_id, event.event_time, int(time.time()), event.raw,
             ),
         )
@@ -254,14 +296,18 @@ def list_events(db_path: Path, status: str | None = "pending", limit: int = 50) 
     with connect(db_path) as db:
         if status:
             return db.execute(
-                "SELECT * FROM events WHERE org_id = ? AND status = ? ORDER BY id LIMIT ?", (_org(), status, limit)
+                "SELECT * FROM events WHERE org_id = ? AND account_id = ? AND status = ? ORDER BY id LIMIT ?", (_org(), _acct(), status, limit)
             ).fetchall()
-        return db.execute("SELECT * FROM events WHERE org_id = ? ORDER BY id DESC LIMIT ?", (_org(), limit)).fetchall()
+        return db.execute(
+            "SELECT * FROM events WHERE org_id = ? AND account_id = ? ORDER BY id DESC LIMIT ?", (_org(), _acct(), limit)
+        ).fetchall()
 
 
 def get_event(db_path: Path, event_id: int) -> Row | None:
     with connect(db_path) as db:
-        return db.execute("SELECT * FROM events WHERE org_id = ? AND id = ?", (_org(), event_id)).fetchone()
+        return db.execute(
+            "SELECT * FROM events WHERE org_id = ? AND account_id = ? AND id = ?", (_org(), _acct(), event_id)
+        ).fetchone()
 
 
 def forget_user(db_path: Path, identifier: str) -> int:
@@ -277,22 +323,22 @@ def forget_user(db_path: Path, identifier: str) -> int:
 
 def set_status(db_path: Path, event_id: int, status: str) -> bool:
     with connect(db_path) as db:
-        return db.execute("UPDATE events SET status = ? WHERE org_id = ? AND id = ?", (status, _org(), event_id)).rowcount > 0
+        return db.execute("UPDATE events SET status = ? WHERE org_id = ? AND account_id = ? AND id = ?", (status, _org(), _acct(), event_id)).rowcount > 0
 
 
 def record_reply(db_path: Path, event_id: int, text: str, reply_id: str) -> bool:
     """Grava a resposta enviada e marca o evento como tratado."""
     with connect(db_path) as db:
         return db.execute(
-            "UPDATE events SET reply_text = ?, reply_id = ?, replied_at = ?, status = 'done' WHERE org_id = ? AND id = ?",
-            (text, reply_id, int(time.time()), _org(), event_id),
+            "UPDATE events SET reply_text = ?, reply_id = ?, replied_at = ?, status = 'done' WHERE org_id = ? AND account_id = ? AND id = ?",
+            (text, reply_id, int(time.time()), _org(), _acct(), event_id),
         ).rowcount > 0
 
 
 def count_events(db_path: Path, status: str) -> int:
     with connect(db_path) as db:
         return db.execute(
-            "SELECT COUNT(*) AS total FROM events WHERE org_id = ? AND status = ?", (_org(), status)
+            "SELECT COUNT(*) AS total FROM events WHERE org_id = ? AND account_id = ? AND status = ?", (_org(), _acct(), status)
         ).fetchone()["total"]
 
 
@@ -325,9 +371,9 @@ def copy_from_sqlite(sqlite_path: Path) -> tuple[int, int]:
     with connect(sqlite_path) as db:  # o caminho é ignorado quando DATABASE_URL está definido
         for row in rows:
             cursor = db.execute(
-                f"INSERT INTO events (org_id, {', '.join(columns)}) VALUES (?, {', '.join('?' * len(columns))}) "
+                f"INSERT INTO events (org_id, account_id, {', '.join(columns)}) VALUES (?, ?, {', '.join('?' * len(columns))}) "
                 "ON CONFLICT (event_key) DO NOTHING",
-                (_org(), *(row[c] for c in columns)),
+                (_org(), _acct(), *(row[c] for c in columns)),
             )
             copied += cursor.rowcount
     return copied, len(rows) - copied
@@ -356,27 +402,50 @@ def list_accounts(db_path: Path) -> list[dict]:
     """Contas da organização ativa, sem o token."""
     with connect(db_path) as db:
         rows = db.execute(
-            "SELECT id, ig_user_id, username, created_at FROM instagram_accounts WHERE org_id = ? ORDER BY id", (_org(),)
+            "SELECT id, ig_user_id, username, created_at, token_expires_at FROM instagram_accounts WHERE org_id = ? ORDER BY id", (_org(),)
         ).fetchall()
         return [dict(row) for row in rows]
 
 
 def active_account(db_path: Path) -> dict | None:
-    """Conta usada nas chamadas à Meta (a primeira da organização), com o token decifrado."""
+    """Conta usada nas chamadas à Meta, com o token decifrado: a ativa, ou a primeira da organização."""
     with connect(db_path) as db:
-        row = db.execute("SELECT * FROM instagram_accounts WHERE org_id = ? ORDER BY id LIMIT 1", (_org(),)).fetchone()
+        if _acct() is not None:
+            row = db.execute("SELECT * FROM instagram_accounts WHERE org_id = ? AND id = ?", (_org(), _acct())).fetchone()
+        else:
+            row = db.execute("SELECT * FROM instagram_accounts WHERE org_id = ? ORDER BY id LIMIT 1", (_org(),)).fetchone()
     if row is None:
         return None
     return {"id": row["id"], "ig_user_id": row["ig_user_id"], "username": row["username"], "token": crypto.decrypt(row["access_token_enc"])}
 
 
-def add_account(db_path: Path, ig_user_id: str, username: str, token: str) -> dict:
+def add_account(db_path: Path, ig_user_id: str, username: str, token: str, expires_at: int | None = None) -> dict:
     with connect(db_path) as db:
         row = db.execute(
-            "INSERT INTO instagram_accounts (org_id, ig_user_id, username, access_token_enc, created_at) VALUES (?, ?, ?, ?, ?) RETURNING id",
-            (_org(), ig_user_id, username, crypto.encrypt(token), int(time.time())),
+            "INSERT INTO instagram_accounts (org_id, ig_user_id, username, access_token_enc, token_expires_at, created_at) "
+            "VALUES (?, ?, ?, ?, ?, ?) RETURNING id",
+            (_org(), ig_user_id, username, crypto.encrypt(token), expires_at, int(time.time())),
         ).fetchone()
-        return {"id": row["id"], "ig_user_id": ig_user_id, "username": username}
+        return {"id": row["id"], "ig_user_id": ig_user_id, "username": username, "token_expires_at": expires_at}
+
+
+def update_account_token(db_path: Path, account_id: int, token: str, expires_at: int | None) -> None:
+    with connect(db_path) as db:
+        db.execute(
+            "UPDATE instagram_accounts SET access_token_enc = ?, token_expires_at = ? WHERE org_id = ? AND id = ?",
+            (crypto.encrypt(token), expires_at, _org(), account_id),
+        )
+
+
+def accounts_expiring(db_path: Path, before: int) -> list[dict]:
+    """Contas da organização ativa cujo token vence antes de `before`."""
+    with connect(db_path) as db:
+        rows = db.execute(
+            "SELECT id, ig_user_id, username, token_expires_at FROM instagram_accounts "
+            "WHERE org_id = ? AND token_expires_at IS NOT NULL AND token_expires_at < ?",
+            (_org(), before),
+        ).fetchall()
+        return [dict(row) for row in rows]
 
 
 def remove_account(db_path: Path, account_id: int) -> bool:
@@ -420,22 +489,22 @@ def _agent_values(data: dict) -> dict:
 
 def list_agents(db_path: Path) -> list[dict]:
     with connect(db_path) as db:
-        return [_agent(row) for row in db.execute("SELECT * FROM agents WHERE org_id = ? ORDER BY id", (_org(),)).fetchall()]
+        return [_agent(row) for row in db.execute("SELECT * FROM agents WHERE org_id = ? AND account_id = ? ORDER BY id", (_org(), _acct())).fetchall()]
 
 
 def get_agent(db_path: Path, agent_id: int) -> dict | None:
     with connect(db_path) as db:
-        return _agent(db.execute("SELECT * FROM agents WHERE org_id = ? AND id = ?", (_org(), agent_id)).fetchone())
+        return _agent(db.execute("SELECT * FROM agents WHERE org_id = ? AND account_id = ? AND id = ?", (_org(), _acct(), agent_id)).fetchone())
 
 
 def create_agent(db_path: Path, data: dict) -> dict:
     values = _agent_values(data)
     now = int(time.time())
-    columns = ["org_id", *values, "created_at", "updated_at"]
+    columns = ["org_id", "account_id", *values, "created_at", "updated_at"]
     with connect(db_path) as db:
         row = db.execute(
             f"INSERT INTO agents ({', '.join(columns)}) VALUES ({', '.join('?' * len(columns))}) RETURNING id",
-            (_org(), *values.values(), now, now),
+            (_org(), _require_account(), *values.values(), now, now),
         ).fetchone()
     return get_agent(db_path, row["id"])
 
@@ -446,15 +515,15 @@ def update_agent(db_path: Path, agent_id: int, data: dict) -> dict | None:
         assignments = ", ".join(f"{column} = ?" for column in values)
         with connect(db_path) as db:
             db.execute(
-                f"UPDATE agents SET {assignments}, updated_at = ? WHERE org_id = ? AND id = ?",
-                (*values.values(), int(time.time()), _org(), agent_id),
+                f"UPDATE agents SET {assignments}, updated_at = ? WHERE org_id = ? AND account_id = ? AND id = ?",
+                (*values.values(), int(time.time()), _org(), _acct(), agent_id),
             )
     return get_agent(db_path, agent_id)
 
 
 def delete_agent(db_path: Path, agent_id: int) -> bool:
     with connect(db_path) as db:
-        return db.execute("DELETE FROM agents WHERE org_id = ? AND id = ?", (_org(), agent_id)).rowcount > 0
+        return db.execute("DELETE FROM agents WHERE org_id = ? AND account_id = ? AND id = ?", (_org(), _acct(), agent_id)).rowcount > 0
 
 
 # ── execuções dos agentes ───────────────────────────────────────────────────
@@ -469,9 +538,9 @@ def record_run(db_path: Path, run: dict) -> int:
     values[columns.index("dry_run")] = int(bool(run.get("dry_run")))
     with connect(db_path) as db:
         row = db.execute(
-            f"INSERT INTO agent_runs (org_id, {', '.join(columns)}, created_at) "
-            f"VALUES (?, {', '.join('?' * len(columns))}, ?) RETURNING id",
-            (_org(), *values, int(time.time())),
+            f"INSERT INTO agent_runs (org_id, account_id, {', '.join(columns)}, created_at) "
+            f"VALUES (?, ?, {', '.join('?' * len(columns))}, ?) RETURNING id",
+            (_org(), _acct(), *values, int(time.time())),
         ).fetchone()
         return row["id"]
 
@@ -487,16 +556,21 @@ def list_runs(db_path: Path, limit: int = 50, agent_id: int | None = None) -> li
     with connect(db_path) as db:
         if agent_id is not None:
             rows = db.execute(
-                "SELECT * FROM agent_runs WHERE org_id = ? AND agent_id = ? ORDER BY id DESC LIMIT ?", (_org(), agent_id, limit)
+                "SELECT * FROM agent_runs WHERE org_id = ? AND account_id = ? AND agent_id = ? ORDER BY id DESC LIMIT ?",
+                (_org(), _acct(), agent_id, limit),
             ).fetchall()
         else:
-            rows = db.execute("SELECT * FROM agent_runs WHERE org_id = ? ORDER BY id DESC LIMIT ?", (_org(), limit)).fetchall()
+            rows = db.execute(
+                "SELECT * FROM agent_runs WHERE org_id = ? AND account_id = ? ORDER BY id DESC LIMIT ?", (_org(), _acct(), limit)
+            ).fetchall()
         return [_run(row) for row in rows]
 
 
 def get_run(db_path: Path, run_id: int) -> dict | None:
     with connect(db_path) as db:
-        row = db.execute("SELECT * FROM agent_runs WHERE org_id = ? AND id = ?", (_org(), run_id)).fetchone()
+        row = db.execute(
+            "SELECT * FROM agent_runs WHERE org_id = ? AND account_id = ? AND id = ?", (_org(), _acct(), run_id)
+        ).fetchone()
         return _run(row) if row else None
 
 
@@ -504,9 +578,9 @@ def count_replies(db_path: Path, agent_id: int, since: int, sender_id: str | Non
     """Respostas reais (não testes) que o agente enviou desde `since`, no total ou para uma pessoa."""
     sql = (
         "SELECT COUNT(*) AS total FROM agent_runs "
-        "WHERE org_id = ? AND agent_id = ? AND outcome = 'replied' AND dry_run = 0 AND created_at >= ?"
+        "WHERE org_id = ? AND account_id = ? AND agent_id = ? AND outcome = 'replied' AND dry_run = 0 AND created_at >= ?"
     )
-    params: tuple = (_org(), agent_id, since)
+    params: tuple = (_org(), _acct(), agent_id, since)
     if sender_id is not None:
         sql, params = sql + " AND sender_id = ?", (*params, sender_id)
     with connect(db_path) as db:
@@ -517,8 +591,8 @@ def history_for(db_path: Path, sender_id: str, before_id: int, limit: int = 6) -
     """Mensagens anteriores da mesma pessoa, com o que foi respondido, da mais antiga para a mais nova."""
     with connect(db_path) as db:
         rows = db.execute(
-            "SELECT kind, text, reply_text, received_at FROM events WHERE org_id = ? AND sender_id = ? AND id < ? ORDER BY id DESC LIMIT ?",
-            (_org(), sender_id, before_id, limit),
+            "SELECT kind, text, reply_text, received_at FROM events WHERE org_id = ? AND account_id = ? AND sender_id = ? AND id < ? ORDER BY id DESC LIMIT ?",
+            (_org(), _acct(), sender_id, before_id, limit),
         ).fetchall()
         return list(reversed(rows))
 
@@ -532,12 +606,12 @@ def claim_events(db_path: Path, max_age_seconds: int, limit: int = 5) -> list[Ro
     claimed: list[Row] = []
     with connect(db_path) as db:
         db.execute(
-            "UPDATE events SET agent_state = 'stale' WHERE org_id = ? AND status = 'pending' AND agent_state IS NULL AND received_at < ?",
-            (_org(), cutoff),
+            "UPDATE events SET agent_state = 'stale' WHERE org_id = ? AND account_id = ? AND status = 'pending' AND agent_state IS NULL AND received_at < ?",
+            (_org(), _acct(), cutoff),
         )
         candidates = db.execute(
-            "SELECT * FROM events WHERE org_id = ? AND status = 'pending' AND agent_state IS NULL ORDER BY id LIMIT ?",
-            (_org(), limit),
+            "SELECT * FROM events WHERE org_id = ? AND account_id = ? AND status = 'pending' AND agent_state IS NULL ORDER BY id LIMIT ?",
+            (_org(), _acct(), limit),
         ).fetchall()
         for row in candidates:
             taken = db.execute(
@@ -554,8 +628,8 @@ def finish_event(
 ) -> None:
     with connect(db_path) as db:
         db.execute(
-            "UPDATE events SET agent_state = ?, draft_text = ?, needs_human = ?, agent_reason = ? WHERE org_id = ? AND id = ?",
-            (state, draft, int(needs_human), reason, _org(), event_id),
+            "UPDATE events SET agent_state = ?, draft_text = ?, needs_human = ?, agent_reason = ? WHERE org_id = ? AND account_id = ? AND id = ?",
+            (state, draft, int(needs_human), reason, _org(), _acct(), event_id),
         )
 
 

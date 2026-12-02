@@ -24,6 +24,18 @@ def current_user() -> dict:
     return _user.get() or {}
 
 
+_account: ContextVar[int | None] = ContextVar("insta_account", default=None)
+
+
+def set_account(account_id: int | None) -> None:
+    _account.set(account_id)
+
+
+def current_account() -> int | None:
+    """Conta do Instagram ativa. None quando a organização ainda não conectou nenhuma."""
+    return _account.get()
+
+
 class TenancyError(RuntimeError):
     """Código de domínio rodou sem organização ativa."""
 
@@ -34,6 +46,7 @@ def set_org(org_id: int | None) -> None:
 
 def clear() -> None:
     _org.set(None)
+    _account.set(None)
 
 
 def current_org() -> int:
@@ -55,3 +68,14 @@ def org_scope(org_id: int):
         yield
     finally:
         _org.reset(token)
+
+
+@contextmanager
+def account_scope(org_id: int, account_id: int | None):
+    """Roda um bloco como uma conta de uma organização (worker, webhooks)."""
+    org_token, account_token = _org.set(org_id), _account.set(account_id)
+    try:
+        yield
+    finally:
+        _account.reset(account_token)
+        _org.reset(org_token)

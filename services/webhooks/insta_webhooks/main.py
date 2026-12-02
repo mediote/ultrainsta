@@ -10,10 +10,12 @@ import hashlib
 import hmac
 import json
 import logging
+import re
+from urllib.parse import urlencode
 from typing import Annotated
 
 from fastapi import BackgroundTasks, FastAPI, Header, HTTPException, Query, Request
-from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse
+from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse, RedirectResponse
 
 from insta_core import pages, posts, store, tenancy
 from insta_core.config import Settings, get_settings
@@ -58,7 +60,7 @@ def process_delivery(raw_body: bytes) -> None:
             # Conta que ninguém conectou: não há organização para receber o evento.
             logger.warning("entrega para conta desconhecida (%s) descartada", ig_id or "sem id")
             continue
-        with tenancy.org_scope(account["org_id"]):
+        with tenancy.account_scope(account["org_id"], account["id"]):
             events = parse_payload({"entry": [entry]}, ig_id)
             if not events:
                 logger.info("entrega sem comentário ou mensagem aproveitável (conta %s)", ig_id)
@@ -78,15 +80,38 @@ def health() -> str:
     return "ok"
 
 
-@app.get("/media/{org_id}/{post}/{filename}")
-def post_image(org_id: int, post: str, filename: str) -> FileResponse:
-    """Serve só os JPEGs de posts/<organização>/<post>/slides, para a Meta buscar ao publicar."""
+@app.get("/media/{org_id}/{account_id}/{post}/{filename}")
+def post_image(org_id: int, account_id: int, post: str, filename: str) -> FileResponse:
+    """Serve só os JPEGs de posts/<organização>/<conta>/<post>/slides, para a Meta buscar ao publicar."""
     try:
-        with tenancy.org_scope(org_id):
+        with tenancy.account_scope(org_id, account_id):
             path = posts.slide_path(post, filename)
     except posts.PostError:
         raise HTTPException(status_code=404, detail="not found") from None
     return FileResponse(path, media_type="image/jpeg")
+
+
+_OAUTH_VALUE = re.compile(r"^[A-Za-z0-9._~\-]{1,2000}$")
+
+
+@app.get("/oauth/instagram/callback")
+def instagram_oauth_callback(
+    code: Annotated[str | None, Query(max_length=2100)] = None,
+    state: Annotated[str | None, Query(max_length=2100)] = None,
+    error: Annotated[str | None, Query(max_length=100)] = None,
+) -> RedirectResponse:
+    """Retorno do login do Instagram. Não troca o código aqui: quem está logado é o painel, não este serviço.
+
+    Só repassa `code` e `state` (ou o erro) para o painel, que confere a quem o `state` pertence.
+    """
+    target = f"{get_settings().panel_url}/settings/connect"
+    if error:
+        safe = error if _OAUTH_VALUE.match(error) else "erro"
+        return RedirectResponse(f"{target}?{urlencode({'error': safe})}", status_code=302)
+    code = (code or "").removesuffix("#_")
+    if not code or not state or not _OAUTH_VALUE.match(code) or not _OAUTH_VALUE.match(state):
+        raise HTTPException(status_code=400, detail="invalid callback")
+    return RedirectResponse(f"{target}?{urlencode({'code': code, 'state': state})}", status_code=302)
 
 
 def _legal_identity() -> tuple[str, str]:

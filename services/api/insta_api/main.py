@@ -23,7 +23,7 @@ from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from insta_core import agents, ai, auth, crypto, graph, posts, slides, store, tenancy, tracing
+from insta_core import agents, ai, auth, crypto, graph, oauth, posts, slides, store, tenancy, tracing
 from insta_core.config import get_settings
 
 admin_app = FastAPI(title="ui-insta-agent admin", docs_url=None, redoc_url=None, openapi_url=None)
@@ -33,6 +33,8 @@ admin_app.add_middleware(TrustedHostMiddleware, allowed_hosts=[*get_settings().a
 
 SESSION_COOKIE = "insta_session"
 PUBLIC_PATHS = {"/api/auth/login", "/api/auth/signup", "/api/auth/logout"}
+# Ações de sessão que qualquer membro pode fazer, mesmo com papel de leitura.
+SELF_SERVICE_PATHS = {"/api/accounts/select"}
 
 
 @admin_app.middleware("http")
@@ -51,9 +53,11 @@ async def require_session(request: Request, call_next):
     role = session["role"]
     if path.startswith("/api/settings") and not auth.role_at_least(role, "admin"):
         return JSONResponse({"detail": "só administradores acessam a administração"}, status_code=403)
-    if request.method not in ("GET", "HEAD", "OPTIONS") and not path.startswith("/api/auth/") and not auth.role_at_least(role, "editor"):
+    self_service = path.startswith("/api/auth/") or path in SELF_SERVICE_PATHS
+    if request.method not in ("GET", "HEAD", "OPTIONS") and not self_service and not auth.role_at_least(role, "editor"):
         return JSONResponse({"detail": "seu papel só permite consulta"}, status_code=403)
     tenancy.set_org(session["organization"]["id"])
+    tenancy.set_account(session["account"]["id"] if session["account"] else None)
     tenancy.set_user({**session["user"], "role": role})
     request.state.session = session
     return await call_next(request)
@@ -62,6 +66,11 @@ async def require_session(request: Request, call_next):
 def _audit(action: str, detail: str = "") -> None:
     user = tenancy.current_user()
     store.audit(get_settings().db_path, action, detail, user.get("id"), user.get("email", ""))
+
+
+def _handle(request: Request) -> str:
+    account = request.state.session["account"]
+    return f"@{account['username']}" if account and account["username"] else ""
 
 
 MAX_COMMENT_REPLY = 2200
@@ -467,8 +476,11 @@ def list_posts() -> list[PostOut]:
 
 
 @admin_app.post("/api/posts/generate")
-async def generate_post(body: GenerateIn) -> PostOut:
+async def generate_post(body: GenerateIn, request: Request) -> PostOut:
     """Cria um RASCUNHO com texto da IA e gera as imagens. Não publica nada."""
+    if tenancy.current_account() is None:
+        raise HTTPException(status_code=409, detail="conecte uma conta do Instagram antes de criar posts")
+    handle = _handle(request)
     try:
         generated = await ai.generate_post(body.topic, body.points, body.model, body.skills, body.instruction)
     except ai.AIError as exc:
@@ -480,7 +492,7 @@ async def generate_post(body: GenerateIn) -> PostOut:
         path = posts.write_content(name, generated.content.model_dump(), generated.fact_check, create=True)
         (path / "caption.txt").write_text(generated.caption.strip() + "\n", encoding="utf-8")
         try:
-            slides.render(path, generated.content)
+            slides.render(path, generated.content, handle)
         except slides.SlideError:
             pass  # o texto fica salvo; o painel oferece "gerar imagens de novo"
         return name
@@ -490,12 +502,12 @@ async def generate_post(body: GenerateIn) -> PostOut:
 
 
 @admin_app.put("/api/posts/{name}/content")
-def save_content(name: str, body: slides.PostContent) -> PostOut:
+def save_content(name: str, body: slides.PostContent, request: Request) -> PostOut:
     """Salva o texto dos slides de um rascunho e gera as imagens de novo."""
     _get_post(name)
     try:
         path = posts.write_content(name, body.model_dump())
-        slides.render(path, body)
+        slides.render(path, body, _handle(request))
     except posts.PostError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from None
     except slides.SlideError as exc:
@@ -711,7 +723,10 @@ def list_agents() -> list[AgentOut]:
 
 @admin_app.post("/api/agents")
 def create_agent(body: AgentIn) -> AgentOut:
-    created = store.create_agent(get_settings().db_path, _check_agent(body))
+    try:
+        created = store.create_agent(get_settings().db_path, _check_agent(body))
+    except store.NoAccountError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from None
     _audit("agent.create", f"{created['name']} (ativo: {created['enabled']}, modo: {created['mode']})")
     return AgentOut(**created)
 
@@ -774,6 +789,12 @@ class SessionOut(BaseModel):
     user: dict
     organization: dict
     role: str
+    accounts: list[dict] = []
+    account: dict | None = None
+
+
+class SelectAccountIn(BaseModel):
+    account_id: int
 
 
 def _start_session(response: Response, token: str) -> SessionOut:
@@ -831,6 +852,17 @@ def me(request: Request) -> SessionOut:
     return SessionOut(**request.state.session)
 
 
+@admin_app.post("/api/accounts/select")
+def select_account(body: SelectAccountIn, request: Request) -> SessionOut:
+    """Troca a conta do Instagram em que o painel está trabalhando (vale para esta sessão)."""
+    token = request.cookies.get(SESSION_COOKIE)
+    try:
+        auth.select_account(token, tenancy.current_org(), body.account_id)
+    except auth.AuthError as exc:
+        raise HTTPException(status_code=exc.status, detail=str(exc)) from None
+    return SessionOut(**auth.resolve_session(token))
+
+
 # ── administração da organização (administradores e donos) ──────────────────
 
 SECRET_LABELS = {
@@ -881,6 +913,8 @@ class AccountOut(BaseModel):
     ig_user_id: str
     username: str = ""
     created_at: int | None = None
+    token_expires_at: int | None = None
+    webhooks: bool | None = None  # só ao conectar: se a assinatura dos webhooks deu certo
 
 
 class AuditOut(BaseModel):
@@ -985,23 +1019,77 @@ def list_accounts() -> list[AccountOut]:
 
 @admin_app.post("/api/settings/accounts")
 def add_account(body: AccountIn) -> AccountOut:
-    """Conecta uma conta do Instagram por token. Confere o token na Meta antes de guardar (cifrado)."""
+    """Conecta uma conta do Instagram colando um token. Confere o token na Meta antes de guardar (cifrado)."""
+    try:
+        ig_user_id, username = oauth.identify(body.token.strip())
+    except oauth.OAuthError as exc:
+        status = 422 if "recusou" in str(exc) else exc.status
+        raise HTTPException(status_code=status, detail=str(exc)) from None
+    return _save_connection(ig_user_id, username, body.token.strip(), None)
+
+
+class OAuthIn(BaseModel):
+    code: str = Field(min_length=1, max_length=2000)
+    state: str = Field(min_length=1, max_length=2000)
+
+
+class ConnectUrlOut(BaseModel):
+    url: str
+    redirect_uri: str
+
+
+@admin_app.get("/api/settings/accounts/connect-url")
+def connect_url() -> ConnectUrlOut:
+    """URL do login do Instagram para conectar uma conta. O `state` fica preso a quem pediu."""
+    ok, problem = oauth.configured()
+    if not ok:
+        raise HTTPException(status_code=409, detail=f"login do Instagram indisponível: {problem}")
+    return ConnectUrlOut(
+        url=oauth.authorize_url(tenancy.current_org(), tenancy.current_user()["id"]), redirect_uri=oauth.redirect_uri()
+    )
+
+
+@admin_app.post("/api/settings/accounts/oauth")
+def complete_oauth(body: OAuthIn) -> AccountOut:
+    """Conclui o login do Instagram: confere o `state`, troca o código e guarda o token de 60 dias."""
+    try:
+        oauth.verify_state(body.state, tenancy.current_org(), tenancy.current_user()["id"])
+        token, expires_at = oauth.long_lived(oauth.exchange_code(body.code))
+        ig_user_id, username = oauth.identify(token)
+    except oauth.OAuthError as exc:
+        raise HTTPException(status_code=exc.status, detail=str(exc)) from None
+    return _save_connection(ig_user_id, username, token, expires_at)
+
+
+def _save_connection(ig_user_id: str, username: str, token: str, expires_at: int | None) -> AccountOut:
+    """Conta nova entra; conta já desta organização tem o token trocado; conta de outra organização é recusada."""
+    s = get_settings()
+    existing = store.account_by_ig_id(s.db_path, ig_user_id)
+    if existing is None:
+        return _connect_account(ig_user_id, username, token, expires_at)
+    if existing["org_id"] != tenancy.current_org():
+        raise HTTPException(status_code=409, detail="esta conta do Instagram já está conectada a outra organização")
+    store.update_account_token(s.db_path, existing["id"], token, expires_at)
+    store.set_account_username(s.db_path, existing["id"], username)
+    _audit("account.reconnect", f"@{username} ({ig_user_id})")
+    return AccountOut(id=existing["id"], ig_user_id=ig_user_id, username=username, token_expires_at=expires_at, webhooks=True)
+
+
+def _connect_account(ig_user_id: str, username: str, token: str, expires_at: int | None) -> AccountOut:
+    """Guarda a conta (token cifrado) e assina os webhooks dela. Sem assinatura a Meta não entrega nada."""
     s = get_settings()
     try:
-        response = httpx.get(
-            f"{s.api_base}/me", params={"fields": "user_id,username"},
-            headers={"Authorization": f"Bearer {body.token.strip()}"}, timeout=30,
-        )
-        data = response.json()
-    except (httpx.HTTPError, ValueError):
-        raise HTTPException(status_code=502, detail="não consegui falar com a Meta para conferir o token") from None
-    if not response.is_success or "user_id" not in data:
-        raise HTTPException(status_code=422, detail="a Meta recusou este token; gere outro no painel do app")
-    if store.account_by_ig_id(s.db_path, str(data["user_id"])) is not None:
-        raise HTTPException(status_code=409, detail="esta conta do Instagram já está conectada a uma organização")
-    account = store.add_account(s.db_path, str(data["user_id"]), data.get("username", ""), body.token.strip())
-    _audit("account.add", f"@{account['username']} ({account['ig_user_id']})")
-    return AccountOut(**account)
+        account = store.add_account(s.db_path, ig_user_id, username, token, expires_at)
+    except crypto.CryptoError as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from None
+    webhooks = True
+    with tenancy.account_scope(tenancy.current_org(), account["id"]):
+        try:
+            graph.subscribe("comments,messages")
+        except graph.GraphError:
+            webhooks = False  # a conta fica conectada; o painel avisa que falta assinar
+    _audit("account.add", f"@{username} ({ig_user_id})" + ("" if webhooks else " — webhooks não assinados"))
+    return AccountOut(**account, webhooks=webhooks)
 
 
 @admin_app.post("/api/settings/accounts/{account_id}/remove")

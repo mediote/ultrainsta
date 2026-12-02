@@ -17,7 +17,6 @@ from typing import Annotated
 from PIL import Image
 from pydantic import BaseModel, Field
 
-HANDLE = "@ultra_intelligence"
 MAC_CHROME = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
 
 Short = Annotated[str, Field(min_length=1, max_length=48)]
@@ -90,16 +89,16 @@ footer .next { color: #f3f6fb; font-weight: 600; }
 """
 
 
-def _page(index: int, total: int, tag: str, body: str, hint: str) -> str:
+def _page(index: int, total: int, tag: str, body: str, hint: str, handle: str) -> str:
     return (
         f'<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><style>{CSS}</style></head>'
         f'<body><header><span class="tag">{escape(tag)}</span><span>{index}/{total}</span></header>'
         f"<main>{body}</main>"
-        f'<footer><span>{HANDLE}</span><span class="next">{hint}</span></footer></body></html>'
+        f'<footer><span>{escape(handle)}</span><span class="next">{hint}</span></footer></body></html>'
     )
 
 
-def pages(content: PostContent) -> list[str]:
+def pages(content: PostContent, handle: str = "") -> list[str]:
     total = len(content.points) + 2
     cover = content.cover
     body = f'<h1 class="{"long" if len(cover.title) > 70 else ""}">{escape(cover.title)}</h1>'
@@ -107,16 +106,16 @@ def pages(content: PostContent) -> list[str]:
         body += f'<p class="lead">{escape(cover.subtitle)}</p>'
     if cover.teaser:
         body += f'<p class="loop">{escape(cover.teaser)}</p>'
-    result = [_page(1, total, content.tag, body, "arraste &rarr;")]
+    result = [_page(1, total, content.tag, body, "arraste &rarr;", handle)]
     for number, point in enumerate(content.points, start=1):
         body = f'<div class="num">{number}</div><h2>{escape(point.title)}</h2><p>{escape(point.text)}</p>'
-        result.append(_page(number + 1, total, content.tag, body, "arraste &rarr;"))
+        result.append(_page(number + 1, total, content.tag, body, "arraste &rarr;", handle))
     closing = content.closing
     items = "".join(f"<li>{escape(item)}</li>" for item in closing.items)
     body = f'<h2>{escape(closing.title)}</h2><ul class="{"dense" if len(closing.items) > 6 else ""}">{items}</ul>'
     if closing.cta:
         body += f'<div class="cta">{escape(closing.cta)}</div>'
-    result.append(_page(total, total, content.tag, body, "salve este post"))
+    result.append(_page(total, total, content.tag, body, "salve este post", handle))
     return result
 
 
@@ -131,14 +130,14 @@ def _browser() -> str:
     raise SlideError("Não achei um Chromium para gerar as imagens (defina CHROME_BIN).")
 
 
-def render(post_dir: Path, content: PostContent) -> list[str]:
+def render(post_dir: Path, content: PostContent, handle: str = "") -> list[str]:
     """Gera slides/slide-NN.jpg (e o HTML ao lado). Só troca os slides antigos se tudo der certo."""
     browser = _browser()
     slides_dir = post_dir / "slides"
     with tempfile.TemporaryDirectory(prefix="slides-") as tmp:
         work = Path(tmp)
         names = []
-        for index, html in enumerate(pages(content), start=1):
+        for index, html in enumerate(pages(content, handle), start=1):
             stem = f"slide-{index:02d}"
             html_path, png_path = work / f"{stem}.html", work / f"{stem}.png"
             html_path.write_text(html, encoding="utf-8")

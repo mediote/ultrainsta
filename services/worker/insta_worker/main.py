@@ -13,7 +13,7 @@ import logging
 import signal
 import time
 
-from insta_core import agents, ai, store, tenancy
+from insta_core import agents, ai, oauth, store, tenancy
 from insta_core.config import get_settings
 
 POLL_SECONDS = 3
@@ -39,13 +39,9 @@ def _ai_available(db, org_id: int) -> bool:
     return ok
 
 
-async def _tick_org(db, org_id: int) -> int:
-    if not _ai_available(db, org_id):
-        return 0  # sem IA os eventos ficam intocados, em vez de virarem erro
-    if store.get_org_setting(db, agents.PAUSED_KEY) == "1":
-        return 0
+async def _tick_account(db, org_id: int, account_id: int) -> int:
     if not any(agent["enabled"] for agent in store.list_agents(db)):
-        return 0  # sem agente ativo, os eventos ficam intocados para quando houver um
+        return 0  # sem agente ativo nesta conta, os eventos ficam intocados para quando houver um
     handled = 0
     for row in store.claim_events(db, MAX_AGE_SECONDS):
         try:
@@ -56,24 +52,68 @@ async def _tick_org(db, org_id: int) -> int:
             continue
         handled += 1
         if record:
-            logger.info("org %s evento %s -> %s (%s) em %d ms", org_id, row["id"], record["outcome"], record["agent_name"], record["duration_ms"])
+            logger.info("org %s conta %s evento %s -> %s (%s) em %d ms", org_id, account_id, row["id"], record["outcome"], record["agent_name"], record["duration_ms"])
         else:
-            logger.info("org %s evento %s sem agente para o canal %s", org_id, row["id"], row["kind"])
+            logger.info("org %s conta %s evento %s sem agente para o canal %s", org_id, account_id, row["id"], row["kind"])
     return handled
 
 
 async def tick() -> int:
-    """Uma passada por todas as organizações, cada uma no seu próprio escopo de dados."""
+    """Uma passada por todas as contas de todas as organizações, cada uma no seu próprio escopo de dados."""
     db = get_settings().db_path
     store.set_setting(db, HEARTBEAT_KEY, str(int(time.time())))
     handled = 0
     for org_id in store.list_org_ids(db):
         with tenancy.org_scope(org_id):
             try:
-                handled += await _tick_org(db, org_id)
+                if not _ai_available(db, org_id):
+                    continue  # sem IA os eventos ficam intocados, em vez de virarem erro
+                if store.get_org_setting(db, agents.PAUSED_KEY) == "1":
+                    continue
+                account_ids = [account["id"] for account in store.list_accounts(db)]
             except Exception:
-                logger.exception("falha ao processar a organização %s; seguindo para as próximas", org_id)
+                logger.exception("falha ao preparar a organização %s; seguindo para as próximas", org_id)
+                continue
+        for account_id in account_ids:
+            with tenancy.account_scope(org_id, account_id):
+                try:
+                    handled += await _tick_account(db, org_id, account_id)
+                except Exception:
+                    logger.exception("falha ao processar a conta %s da organização %s; seguindo", account_id, org_id)
     return handled
+
+
+REFRESH_EVERY_SECONDS = 3600
+REFRESH_WHEN_LESS_THAN = 15 * 86400  # tokens de 60 dias: renova quando faltam menos de 15
+
+_refreshed_at: dict[int, float] = {}  # organização -> última conferência
+
+
+async def refresh_tokens() -> int:
+    """Renova os tokens do Instagram perto de vencer, no máximo uma conferência por hora por organização."""
+    db = get_settings().db_path
+    renewed = 0
+    for org_id in store.list_org_ids(db):
+        if time.time() - _refreshed_at.get(org_id, 0.0) < REFRESH_EVERY_SECONDS:
+            continue
+        _refreshed_at[org_id] = time.time()
+        with tenancy.org_scope(org_id):
+            try:
+                expiring = store.accounts_expiring(db, int(time.time()) + REFRESH_WHEN_LESS_THAN)
+            except Exception:
+                logger.exception("falha ao listar tokens da organização %s", org_id)
+                continue
+            for account in expiring:
+                with tenancy.account_scope(org_id, account["id"]):
+                    try:
+                        current = store.active_account(db)
+                        token, expires_at = await asyncio.to_thread(oauth.refresh, current["token"])
+                        store.update_account_token(db, account["id"], token, expires_at)
+                        renewed += 1
+                        logger.info("token da conta %s (org %s) renovado", account["id"], org_id)
+                    except Exception as exc:  # token vencido ou revogado: a pessoa precisa reconectar
+                        logger.warning("não renovei o token da conta %s (org %s): %s", account["id"], org_id, exc)
+    return renewed
 
 
 async def main() -> None:
@@ -86,6 +126,7 @@ async def main() -> None:
     while not stop.is_set():
         try:
             await tick()
+            await refresh_tokens()
         except Exception:
             logger.exception("falha no ciclo do worker")
         try:

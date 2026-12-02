@@ -290,8 +290,12 @@ def main() -> None:
     p.set_defaults(func=cmd_smoke)
 
     parser.add_argument("--org", type=int, default=int(os.environ.get("INSTA_ORG", "1")), help="id da organização (padrão: 1)")
+    parser.add_argument("--account", type=int, default=None, help="id da conta do Instagram (padrão: a primeira da organização)")
     args = parser.parse_args()
     tenancy.set_org(args.org)
+    if args.func is not cmd_check_isolation:
+        account = args.account or next((a["id"] for a in store.list_accounts(get_settings().db_path)), None)
+        tenancy.set_account(account)
     sys.exit(args.func(args))
 
 

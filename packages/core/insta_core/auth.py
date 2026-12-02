@@ -156,12 +156,12 @@ def change_password(user_id: int, current: str, new: str) -> None:
 
 
 def resolve_session(token: str | None) -> dict | None:
-    """Quem é o dono do cookie: usuário, organização ativa e papel. None se a sessão não vale."""
+    """Quem é o dono do cookie: usuário, organização, papel, contas e conta ativa. None se a sessão não vale."""
     if not token:
         return None
     with connect(_db()) as db:
         row = db.execute(
-            """SELECT u.id, u.email, u.name, u.is_platform_admin, s.org_id, m.role, o.name AS org_name
+            """SELECT u.id, u.email, u.name, u.is_platform_admin, s.org_id, s.account_id, m.role, o.name AS org_name
                FROM sessions s
                JOIN users u ON u.id = s.user_id
                JOIN memberships m ON m.user_id = s.user_id AND m.org_id = s.org_id
@@ -169,9 +169,32 @@ def resolve_session(token: str | None) -> dict | None:
                WHERE s.token_hash = ? AND s.expires_at > ?""",
             (_token_hash(token), int(time.time())),
         ).fetchone()
-    if row is None:
-        return None
-    return {"user": _public_user(row), "organization": {"id": row["org_id"], "name": row["org_name"]}, "role": row["role"]}
+        if row is None:
+            return None
+        accounts = [
+            dict(account)
+            for account in db.execute(
+                "SELECT id, ig_user_id, username FROM instagram_accounts WHERE org_id = ? ORDER BY id", (row["org_id"],)
+            ).fetchall()
+        ]
+    # A conta escolhida vale enquanto existir; senão, a primeira da organização.
+    active = next((a for a in accounts if a["id"] == row["account_id"]), accounts[0] if accounts else None)
+    return {
+        "user": _public_user(row),
+        "organization": {"id": row["org_id"], "name": row["org_name"]},
+        "role": row["role"],
+        "accounts": accounts,
+        "account": active,
+    }
+
+
+def select_account(token: str, org_id: int, account_id: int) -> None:
+    """Troca a conta ativa da sessão. Só aceita conta da própria organização."""
+    with connect(_db()) as db:
+        owned = db.execute("SELECT 1 FROM instagram_accounts WHERE org_id = ? AND id = ?", (org_id, account_id)).fetchone()
+        if owned is None:
+            raise AuthError("conta não encontrada", 404)
+        db.execute("UPDATE sessions SET account_id = ? WHERE token_hash = ?", (account_id, _token_hash(token)))
 
 
 def logout(token: str | None) -> None:

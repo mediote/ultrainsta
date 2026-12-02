@@ -57,6 +57,7 @@ def client(env):
     test_client = TestClient(admin_app)
     me = signup(test_client)
     tenancy.set_org(me["organization"]["id"])  # para os testes que mexem no store direto
+    tenancy.set_account(me["account"]["id"])
     return test_client
 
 
