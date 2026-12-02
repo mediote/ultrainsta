@@ -1,7 +1,8 @@
 # Segurança
 
-O painel publica posts e envia mensagens pela conta, e não tem login. A segurança vem de ele não ser
-alcançável de fora desta máquina.
+O painel publica posts e envia mensagens pela conta. Ele exige login, separa os dados por organização e,
+nesta fase, continua acessível só desta máquina. O detalhe do isolamento está em
+[organizacoes.md](organizacoes.md).
 
 ## O que cada rede alcança
 
@@ -41,7 +42,7 @@ atender um pedido de exclusão: `insta forget <usuário>`. O compromisso públic
 
 ## Limites conhecidos
 
-- **Sem login.** Qualquer programa rodando nesta máquina com o seu usuário alcança o painel. Não exponha a
-  porta 3000 na rede nem pelo túnel sem antes adicionar autenticação.
+- **Exposição:** o login protege o painel, mas ele ainda roda em HTTP local. Antes de expor a porta 3000,
+  ponha HTTPS na frente e `INSTA_COOKIE_SECURE=1`.
 - **Túnel gratuito.** Quem abre as páginas legais num navegador vê primeiro um aviso do ngrok.
 - **Dependência desta máquina.** Com o computador desligado, nada é recebido; a Meta reenvia por até 36 horas.

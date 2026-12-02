@@ -24,6 +24,8 @@ serviços que o usam: `docker compose up -d receiver admin`.
 | `INSTAGRAM_BUSINESS_ACCOUNT_ID` | Conta profissional. |
 | `COMPANY_NAME`, `PRIVACY_CONTACT_EMAIL` | Mostrados nas páginas legais. |
 | `POSTGRES_PASSWORD` | Senha do banco do Compose. |
+| `INSTA_SECRET_KEY` | Cifra dos segredos no banco. Guarde uma cópia. |
+| `INSTA_SIGNUP_OPEN` | `1` permite cadastro aberto; `0` só por convite. |
 | `ANTHROPIC_API_KEY` ou `CLAUDE_CODE_OAUTH_TOKEN` | Credencial da IA dentro do Docker. Ver [ia.md](ia.md). |
 | `INSTA_AI_MODEL` | Modelo padrão dos rascunhos (opcional). |
 | `NGROK_DOMAIN` | Domínio do túnel, se mudar (opcional). |
@@ -72,7 +74,7 @@ Não rode os dois modos ao mesmo tempo: usam as mesmas portas e o mesmo domínio
 ## Testes
 
 ```sh
-uv run pytest                              # backend (55 testes, sem rede)
+uv run pytest                              # backend (73 testes, sem rede)
 cd apps/web && npm run typecheck && npm run lint
 ```
 

@@ -8,7 +8,7 @@ serviços separados por responsabilidade com um banco só.
 | Fase | Entrega | Estado |
 | --- | --- | --- |
 | 0 | Controle de versão, monorepo, uma imagem por serviço | Concluída |
-| 1 | PostgreSQL com migrações, organizações e papéis, login OIDC, área de administração, auditoria | A fazer |
+| 1 | Organizações e papéis, login local, área de administração, segredos cifrados, auditoria | Concluída (login com Google, Microsoft e Meta fica para quando houver URL fixa) |
 | 2 | Várias contas do Instagram conectadas por OAuth, webhooks roteados por conta | A fazer |
 | 3 | Dashboard de métricas (contas, posts e agentes) | A fazer |
 | 4 | Vários provedores de IA (Anthropic, OpenAI, Google) com chaves por organização | A fazer |

@@ -376,6 +376,9 @@ def status() -> Status:
         account = graph.account()
         result.token = Check(ok=True, detail="válido")
         result.account = account.get("username", "")
+        active = store.active_account(s.db_path)
+        if active and result.account and active["username"] != result.account:
+            store.set_account_username(s.db_path, active["id"], result.account)  # contas vindas do .env chegam sem nome
         result.followers = account.get("followers_count")
     except graph.GraphError as exc:
         result.token = Check(ok=False, detail=str(exc))

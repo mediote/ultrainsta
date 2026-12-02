@@ -4,6 +4,7 @@ __pycache__/
 data/
 .env
 .env.*
+!.env.example
 *.log
 .archify/
 .playwright-mcp/
