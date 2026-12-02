@@ -105,6 +105,8 @@ def signup(email: str, name: str, password: str, organization: str) -> str:
         raise AuthError("o cadastro está fechado; peça um convite a quem administra a organização", 403)
     email = normalize_email(email)
     with connect(_db()) as db:
+        if db.postgres:
+            db.execute("SELECT pg_advisory_xact_lock(727275)")  # dois "primeiros cadastros" não passam juntos
         first_user = db.execute("SELECT 1 FROM users LIMIT 1").fetchone() is None
         user_id = _create_user(db, email, name, password, platform_admin=first_user)
         if first_user:
@@ -121,23 +123,36 @@ def signup(email: str, name: str, password: str, organization: str) -> str:
 
 
 def login(email: str, password: str) -> str:
+    """Devolve o token da sessão, ou "" se e-mail ou senha não conferem."""
     email = normalize_email(email)
     now = int(time.time())
+    # 1) A tentativa é gravada ANTES de conferir a senha: pedidos em paralelo não escapam do limite.
     with connect(_db()) as db:
         db.execute("DELETE FROM login_attempts WHERE created_at < ?", (now - THROTTLE_WINDOW,))
         failures = db.execute("SELECT COUNT(*) AS total FROM login_attempts WHERE email = ?", (email,)).fetchone()["total"]
         if failures >= THROTTLE_FAILURES:
             raise AuthError("muitas tentativas; espere 15 minutos e tente de novo", 429)
+        db.execute("INSERT INTO login_attempts (email, created_at) VALUES (?, ?)", (email, now))
         user = db.execute("SELECT * FROM users WHERE email = ?", (email,)).fetchone()
-        valid = verify_password(password, user["password_hash"] if user else _DUMMY_HASH) and user is not None
-        if not valid:
-            db.execute("INSERT INTO login_attempts (email, created_at) VALUES (?, ?)", (email, now))
-            return ""  # o chamador responde 401; a tentativa precisa ficar gravada (sem exceção, senão o commit some)
+    # 2) Conferência fora da transação (scrypt é lento de propósito).
+    if not (verify_password(password, user["password_hash"] if user else _DUMMY_HASH) and user is not None):
+        return ""
+    # 3) Senha certa: zera o contador e abre a sessão.
+    with connect(_db()) as db:
         membership = db.execute("SELECT org_id FROM memberships WHERE user_id = ? ORDER BY org_id LIMIT 1", (user["id"],)).fetchone()
         if membership is None:
             raise AuthError("esta conta não participa de nenhuma organização", 403)
         db.execute("DELETE FROM login_attempts WHERE email = ?", (email,))
         return _new_session(db, user["id"], membership["org_id"])
+
+
+def change_password(user_id: int, current: str, new: str) -> None:
+    with connect(_db()) as db:
+        user = db.execute("SELECT password_hash FROM users WHERE id = ?", (user_id,)).fetchone()
+    if user is None or not verify_password(current, user["password_hash"]):
+        raise AuthError("a senha atual não confere", 403)
+    with connect(_db()) as db:
+        db.execute("UPDATE users SET password_hash = ? WHERE id = ?", (hash_password(new), user_id))
 
 
 def resolve_session(token: str | None) -> dict | None:
@@ -177,21 +192,37 @@ def list_members(org_id: int) -> list[dict]:
         return [dict(row) for row in rows]
 
 
+def _owner_count(db, org_id: int) -> int:
+    return db.execute("SELECT COUNT(*) AS total FROM memberships WHERE org_id = ? AND role = 'owner'", (org_id,)).fetchone()["total"]
+
+
 def add_member(org_id: int, email: str, name: str, role: str, password: str, granted_by_role: str) -> dict:
-    """Inclui alguém na organização, criando a conta com senha provisória se ainda não existir."""
+    """Inclui alguém na organização (criando a conta com senha provisória) ou muda o papel de um membro.
+
+    Quem já tem conta em outra organização não pode ser anexado daqui: isso mudaria, sem o
+    consentimento da pessoa, a organização em que ela entra. Convites com aceite vêm depois.
+    """
     if role not in ROLES:
         raise AuthError("papel desconhecido", 422)
     if role == "owner" and granted_by_role != "owner":
         raise AuthError("só quem é dono pode tornar outra pessoa dona", 403)
     email = normalize_email(email)
     with connect(_db()) as db:
-        user = db.execute("SELECT id FROM users WHERE email = ?", (email,)).fetchone()
-        user_id = user["id"] if user else _create_user(db, email, name, password)
-        if db.execute("SELECT 1 FROM memberships WHERE org_id = ? AND user_id = ?", (org_id, user_id)).fetchone():
-            db.execute("UPDATE memberships SET role = ? WHERE org_id = ? AND user_id = ?", (role, org_id, user_id))
-        else:
+        user = db.execute("SELECT id, name FROM users WHERE email = ?", (email,)).fetchone()
+        if user is None:
+            user_id = _create_user(db, email, name, password)
             db.execute("INSERT INTO memberships (org_id, user_id, role) VALUES (?, ?, ?)", (org_id, user_id, role))
-    return {"id": user_id, "email": email, "name": name.strip(), "role": role}
+            return {"id": user_id, "email": email, "name": name.strip(), "role": role}
+        membership = db.execute("SELECT role FROM memberships WHERE org_id = ? AND user_id = ?", (org_id, user["id"])).fetchone()
+        if membership is None:
+            raise AuthError("não foi possível incluir este e-mail; se a pessoa já usa a plataforma, ela precisa de um convite", 409)
+        if membership["role"] == "owner" and role != "owner":
+            if granted_by_role != "owner":
+                raise AuthError("só quem é dono pode mudar o papel de outro dono", 403)
+            if _owner_count(db, org_id) <= 1:
+                raise AuthError("a organização precisa de pelo menos uma pessoa dona", 409)
+        db.execute("UPDATE memberships SET role = ? WHERE org_id = ? AND user_id = ?", (role, org_id, user["id"]))
+        return {"id": user["id"], "email": email, "name": user["name"], "role": role}
 
 
 def remove_member(org_id: int, user_id: int, removed_by_role: str) -> None:
@@ -202,8 +233,7 @@ def remove_member(org_id: int, user_id: int, removed_by_role: str) -> None:
         if member["role"] == "owner":
             if removed_by_role != "owner":
                 raise AuthError("só quem é dono pode remover outro dono", 403)
-            owners = db.execute("SELECT COUNT(*) AS total FROM memberships WHERE org_id = ? AND role = 'owner'", (org_id,)).fetchone()["total"]
-            if owners <= 1:
+            if _owner_count(db, org_id) <= 1:
                 raise AuthError("a organização precisa de pelo menos uma pessoa dona", 409)
         db.execute("DELETE FROM memberships WHERE org_id = ? AND user_id = ?", (org_id, user_id))
         db.execute("DELETE FROM sessions WHERE org_id = ? AND user_id = ?", (org_id, user_id))

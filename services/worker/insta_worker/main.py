@@ -69,7 +69,10 @@ async def tick() -> int:
     handled = 0
     for org_id in store.list_org_ids(db):
         with tenancy.org_scope(org_id):
-            handled += await _tick_org(db, org_id)
+            try:
+                handled += await _tick_org(db, org_id)
+            except Exception:
+                logger.exception("falha ao processar a organização %s; seguindo para as próximas", org_id)
     return handled
 
 

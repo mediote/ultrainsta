@@ -367,7 +367,7 @@ def status() -> Status:
         public_base=s.public_base,
         pending=store.count_events(s.db_path, "pending"),
         credentials={
-            "INSTAGRAM_ACCESS_TOKEN": store.active_account(s.db_path) is not None,
+            "INSTAGRAM_ACCESS_TOKEN": bool(store.list_accounts(s.db_path)),
             "INSTAGRAM_APP_SECRET": bool(s.app_secret),
             "INSTAGRAM_VERIFY_TOKEN": bool(s.verify_token),
         },
@@ -726,7 +726,8 @@ def update_agent(agent_id: int, body: AgentIn) -> AgentOut:
 
 @admin_app.post("/api/agents/{agent_id}/delete")
 def delete_agent(agent_id: int) -> dict[str, bool]:
-    _get_agent(agent_id)
+    agent = _get_agent(agent_id)
+    _audit("agent.delete", agent["name"])
     return {"deleted": store.delete_agent(get_settings().db_path, agent_id)}
 
 
@@ -807,6 +808,21 @@ def login(body: LoginIn, response: Response) -> SessionOut:
 def logout(request: Request, response: Response) -> dict[str, bool]:
     auth.logout(request.cookies.get(SESSION_COOKIE))
     response.delete_cookie(SESSION_COOKIE, path="/")
+    return {"ok": True}
+
+
+class PasswordIn(BaseModel):
+    current: str = Field(max_length=200)
+    new: str = Field(min_length=12, max_length=200)
+
+
+@admin_app.post("/api/auth/password")
+def change_password(body: PasswordIn) -> dict[str, bool]:
+    try:
+        auth.change_password(tenancy.current_user()["id"], body.current, body.new)
+    except auth.AuthError as exc:
+        raise HTTPException(status_code=exc.status, detail=str(exc)) from None
+    _audit("user.password", "trocou a própria senha")
     return {"ok": True}
 
 

@@ -39,6 +39,18 @@ Em **Administração** (administradores e donos):
 
 Segredos são somente escrita: depois de salvos, a interface mostra só os quatro últimos caracteres.
 
+## Limites desta fase
+
+- **Convites:** só é possível incluir quem ainda não tem conta na plataforma. Quem já tem conta em outra
+  organização precisa de um convite com aceite, que ainda não existe.
+- **Senha provisória:** quem é incluído por um administrador deve trocá-la em "Sua conta" (clique no próprio
+  nome, na navegação). A troca ainda não é obrigatória no primeiro acesso.
+- **Cadastro aberto:** `INSTA_SIGNUP_OPEN=1` é adequado só enquanto o painel roda nesta máquina. Antes de
+  expor na internet, feche o cadastro: organizações sem chave própria usam a IA padrão da plataforma, e o
+  primeiro cadastro de uma instalação assume a organização inicial.
+- **Limite de tentativas de login:** é por e-mail (5 erros em 15 minutos). Limite por endereço de rede entra
+  junto com o proxy de produção.
+
 ## Como o isolamento é garantido
 
 1. **Sessão:** toda rota de `/api` exige login e roda no escopo da organização da sessão.

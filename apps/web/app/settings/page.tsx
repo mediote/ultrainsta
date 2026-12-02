@@ -38,6 +38,8 @@ const ACTIONS: Record<string, string> = {
   "event.reply": "Respondeu pela caixa de entrada",
   "post.publish": "Publicou um post",
   "organization.rename": "Renomeou a organização",
+  "agent.delete": "Apagou um agente",
+  "user.password": "Trocou a própria senha",
 };
 
 function useAction() {

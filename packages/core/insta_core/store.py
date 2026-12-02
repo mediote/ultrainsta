@@ -133,13 +133,22 @@ def _migrate(db: _Database) -> None:
         db.execute("DELETE FROM settings WHERE key = 'agents_paused'")
 
     # Conta do .env vira a primeira conta conectada da organização inicial.
+    # É uma migração de uma vez só: se a conta for desconectada no painel, ela não volta no próximo início.
     s = get_settings()
-    if s.account_id and s.access_token and s.secret_key:
+    migrated = db.execute("SELECT 1 FROM settings WHERE key = 'env_account_migrated'").fetchone() is not None
+    if s.account_id and s.access_token and not migrated:
+        if not s.secret_key:
+            # Sem chave não há como guardar o token, e sem conta todo webhook seria descartado em silêncio.
+            raise crypto.CryptoError(
+                "INSTA_SECRET_KEY não está definido e há uma conta do Instagram no .env para migrar; "
+                "defina a chave (veja .env.example) e inicie de novo"
+            )
         if db.execute("SELECT 1 FROM instagram_accounts WHERE ig_user_id = ?", (s.account_id,)).fetchone() is None:
             db.execute(
                 "INSERT INTO instagram_accounts (org_id, ig_user_id, access_token_enc, created_at) VALUES (?, ?, ?, ?)",
                 (first_org, s.account_id, crypto.encrypt(s.access_token), int(time.time())),
             )
+        db.execute("INSERT INTO settings (key, value) VALUES ('env_account_migrated', '1') ON CONFLICT (key) DO NOTHING")
 
     for statement in INDEXES:
         db.execute(statement)

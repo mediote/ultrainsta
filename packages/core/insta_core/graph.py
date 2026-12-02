@@ -13,7 +13,7 @@ from typing import Any
 
 import httpx
 
-from . import store
+from . import crypto, store
 from .config import get_settings
 
 
@@ -28,7 +28,10 @@ class GraphError(Exception):
 
 def _account() -> dict:
     """Conta do Instagram da organização ativa. Sem conta conectada, nenhuma chamada sai."""
-    account = store.active_account(get_settings().db_path)
+    try:
+        account = store.active_account(get_settings().db_path)
+    except crypto.CryptoError as exc:
+        raise GraphError(f"token da conta ilegível ({exc}); reconecte a conta em Administração") from None
     if account is None:
         raise GraphError("nenhuma conta do Instagram conectada a esta organização")
     return account

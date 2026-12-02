@@ -26,7 +26,7 @@ from langgraph.graph import END, START, StateGraph
 from pydantic import BaseModel, Field
 from typing_extensions import TypedDict
 
-from . import ai, graph as instagram, store, tracing
+from . import ai, graph as instagram, store, tenancy, tracing
 from .config import get_settings
 
 DM_WINDOW_SECONDS = 23 * 3600  # a Meta aceita respostas até 24 h depois da última mensagem da pessoa
@@ -231,14 +231,15 @@ async def run(agent: dict, event: dict, *, dry_run: bool = False) -> dict:
         else []
     )
     who = event.get("username") or event.get("sender_id") or "desconhecido"
-    tags = ["agente", event["kind"], *(["teste"] if dry_run else [])]
+    org_id = tenancy.current_org()
+    tags = ["agente", f"org:{org_id}", event["kind"], *(["teste"] if dry_run else [])]
     public_event = {k: event.get(k) for k in ("kind", "username", "text")}
     with tracing.run_trace(
         f"agente:{agent['name']}",
-        session_id=f"ig-{event.get('sender_id') or who}",
+        session_id=f"org-{org_id}-ig-{event.get('sender_id') or who}",
         user_id=who,
         tags=tags,
-        metadata={"agent_id": str(agent.get("id") or ""), "event_id": str(event.get("id") or ""), "mode": agent["mode"]},
+        metadata={"org_id": str(org_id), "agent_id": str(agent.get("id") or ""), "event_id": str(event.get("id") or ""), "mode": agent["mode"]},
         input=public_event,
     ) as trace:
         try:

@@ -236,3 +236,155 @@ def test_organization_ai_key_reaches_the_model_call_and_never_another_organizati
     assert ai.auth_status()["logged_in"] is True
     tenancy.set_org(other.get("/api/auth/me").json()["organization"]["id"])
     assert ai.credential_env() == {} and ai.auth_status()["logged_in"] is False
+
+
+# ── achados da revisão da Fase 1 ────────────────────────────────────────────
+
+
+def test_admin_cannot_demote_an_owner_and_last_owner_cannot_demote_self(team):
+    client, member = team
+    admin = member("admin")
+    demote = admin.post("/api/settings/members", json={"email": OWNER["email"], "name": "Dona", "role": "viewer", "password": "senha-temporaria-9"})
+    assert demote.status_code == 403
+    self_demote = client.post("/api/settings/members", json={"email": OWNER["email"], "name": "Dona", "role": "admin", "password": "senha-temporaria-9"})
+    assert self_demote.status_code == 409
+    roles = {m["email"]: m["role"] for m in client.get("/api/settings/members").json()}
+    assert roles[OWNER["email"]] == "owner" and client.get("/api/settings").status_code == 200
+
+
+def test_existing_account_from_another_organization_cannot_be_attached(two_orgs):
+    client, other, _ = two_orgs
+    attach = other.post("/api/settings/members", json={"email": OWNER["email"], "name": "Qualquer", "role": "admin", "password": "senha-temporaria-9"})
+    assert attach.status_code == 409
+    # a dona continua entrando na organização dela, e a outra organização não ganhou o membro
+    again = new_client()
+    assert again.post("/api/auth/login", json={"email": OWNER["email"], "password": OWNER["password"]}).json()["organization"]["id"] == 1
+    assert [m["email"] for m in other.get("/api/settings/members").json()] == [OTHER["email"]]
+
+
+def test_member_can_change_own_password(team):
+    client, member = team
+    editor = member("editor")
+    assert editor.post("/api/auth/password", json={"current": "errada-errada-1", "new": "nova-senha-longa-33"}).status_code == 403
+    assert editor.post("/api/auth/password", json={"current": "senha-temporaria-9", "new": "curta"}).status_code == 422
+    assert editor.post("/api/auth/password", json={"current": "senha-temporaria-9", "new": "nova-senha-longa-33"}).status_code == 200
+    fresh = new_client()
+    assert fresh.post("/api/auth/login", json={"email": "editor@ultra.example", "password": "senha-temporaria-9"}).status_code == 401
+    assert fresh.post("/api/auth/login", json={"email": "editor@ultra.example", "password": "nova-senha-longa-33"}).status_code == 200
+
+
+def test_failed_attempt_is_recorded_before_the_password_is_checked(env, monkeypatch):
+    from insta_core import auth
+
+    signup(new_client())
+    seen = []
+    real = auth.verify_password
+
+    def spy(password, stored):
+        from insta_core.config import get_settings
+        from insta_core.store import connect
+
+        with connect(get_settings().db_path) as db:
+            seen.append(db.execute("SELECT COUNT(*) AS n FROM login_attempts").fetchone()["n"])
+        return real(password, stored)
+
+    monkeypatch.setattr(auth, "verify_password", spy)
+    client = new_client()
+    client.post("/api/auth/login", json={"email": OWNER["email"], "password": "errada"})
+    assert seen == [1]  # a tentativa já estava gravada quando a senha foi conferida
+    assert client.post("/api/auth/login", json={"email": OWNER["email"], "password": OWNER["password"]}).status_code == 200
+    client.post("/api/auth/login", json={"email": OWNER["email"], "password": "errada"})
+    assert seen[-1] == 1  # o login certo zerou o contador
+
+
+def test_startup_fails_loudly_when_env_account_exists_but_there_is_no_secret_key(env):
+    import pytest as _pytest
+
+    from insta_core import config, crypto, store
+
+    env_file = env / ".env"
+    env_file.write_text("\n".join(line for line in env_file.read_text().splitlines() if not line.startswith("INSTA_SECRET_KEY")) + "\n")
+    config._cache = None
+    store.reset_for_tests()
+    with _pytest.raises(crypto.CryptoError, match="INSTA_SECRET_KEY"):
+        with store.connect(env / "data" / "outro.db"):
+            pass
+
+
+def test_rotated_secret_key_degrades_instead_of_crashing(client, env, monkeypatch):
+    from cryptography.fernet import Fernet
+
+    from insta_core import config, graph
+
+    client.put("/api/settings/secrets/anthropic_api_key", json={"value": "sk-ant-chave-antiga-1234"})
+    env_file = env / ".env"
+    lines = [line for line in env_file.read_text().splitlines() if not line.startswith("INSTA_SECRET_KEY")]
+    env_file.write_text("\n".join(lines) + f"\nINSTA_SECRET_KEY={Fernet.generate_key().decode()}\n")
+    config._cache = None
+    monkeypatch.setattr(graph.httpx, "request", lambda *a, **k: (_ for _ in ()).throw(AssertionError("sem token, sem chamada")))
+
+    settings = client.get("/api/settings")
+    assert settings.status_code == 200 and settings.json()["ai"]["ok"] is False
+    assert client.get("/api/status").status_code == 200
+    assert client.get("/api/agents/state").status_code == 200 and client.get("/api/ai/options").status_code == 200
+    media = client.get("/api/media")
+    assert media.status_code == 502 and "INSTA_SECRET_KEY" in media.json()["detail"]
+    # e dá para regravar o segredo com a chave nova
+    assert client.put("/api/settings/secrets/anthropic_api_key", json={"value": "sk-ant-chave-nova-5678"}).status_code == 200
+    assert client.get("/api/settings").json()["ai"]["ok"] is True
+
+
+def test_worker_keeps_serving_other_organizations_when_one_fails(two_orgs, monkeypatch):
+    import asyncio
+
+    from insta_core import ai
+    from insta_worker import main as worker
+
+    visited = []
+
+    def auth_status():
+        from insta_core import tenancy
+
+        org = tenancy.current_org()
+        visited.append(org)
+        if org == 1:
+            raise RuntimeError("organização 1 quebrada")
+        return {"logged_in": False, "method": "none", "detail": "sem credencial"}
+
+    monkeypatch.setattr(ai, "auth_status", auth_status)
+    monkeypatch.setattr(worker, "_ai_seen", {})
+    asyncio.run(worker.tick())
+    assert visited == [1, 2]
+
+
+def test_env_account_removed_in_settings_does_not_come_back_on_restart(client, env):
+    from insta_core import store
+
+    (account,) = client.get("/api/settings/accounts").json()
+    assert client.post(f"/api/settings/accounts/{account['id']}/remove").status_code == 200
+    store.reset_for_tests()  # como reiniciar o serviço: a migração roda de novo
+    assert client.get("/api/settings/accounts").json() == []
+
+
+def test_traces_are_labelled_with_the_organization(client, monkeypatch):
+    import asyncio
+    from contextlib import contextmanager
+
+    from insta_core import agents, ai, tracing
+
+    captured = {}
+
+    @contextmanager
+    def fake_trace(name, **kwargs):
+        captured.update(kwargs)
+        yield {"trace_id": "", "span": None}
+
+    async def fake_complete(prompt, model, skills=None, instructions="", schema=None):
+        return ({"action": "ignore", "intent": "x", "reason": "y"}, {"input_tokens": 1, "output_tokens": 1, "cost_usd": 0.0})
+
+    monkeypatch.setattr(tracing, "run_trace", fake_trace)
+    monkeypatch.setattr(ai, "complete", fake_complete)
+    agent = client.post("/api/agents", json=AGENT).json()
+    event = {"id": None, "kind": "message", "text": "oi", "username": "fulana", "sender_id": "555", "received_at": 0, "event_key": ""}
+    asyncio.run(agents.run(agent, event, dry_run=True))
+    assert captured["session_id"] == "org-1-ig-555" and "org:1" in captured["tags"] and captured["metadata"]["org_id"] == "1"

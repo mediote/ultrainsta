@@ -167,24 +167,34 @@ SECRET_KEYS = {
 }
 
 
-def credential_env() -> dict[str, str]:
-    """Credencial de IA da organização ativa, como variável de ambiente para o processo do agente."""
-    from . import store, tenancy
+def _org_credential() -> tuple[dict[str, str], str]:
+    """(variável de ambiente com a credencial da organização, problema encontrado ao ler)."""
+    from . import crypto, store, tenancy
     from .config import get_settings
 
     if tenancy.maybe_org() is None:
-        return {}
+        return {}, ""
     db = get_settings().db_path
-    for secret, variable in SECRET_KEYS.items():
-        value = store.get_secret(db, secret)
-        if value:
-            return {variable: value}
-    return {}
+    try:
+        for secret, variable in SECRET_KEYS.items():
+            value = store.get_secret(db, secret)
+            if value:
+                return {variable: value}, ""
+    except crypto.CryptoError:
+        return {}, "a credencial de IA salva não pôde ser lida (a INSTA_SECRET_KEY mudou?); cadastre de novo em Administração"
+    return {}, ""
+
+
+def credential_env() -> dict[str, str]:
+    """Credencial de IA da organização ativa, como variável de ambiente para o processo do agente."""
+    return _org_credential()[0]
 
 
 def auth_status() -> dict[str, str | bool]:
     """Qual credencial de IA vale agora: a da organização, senão a do ambiente. Nunca devolve segredos."""
-    own = credential_env()
+    own, problem = _org_credential()
+    if problem:
+        return {"logged_in": False, "method": "none", "detail": problem}
     if "ANTHROPIC_API_KEY" in own:
         return {"logged_in": True, "method": "api_key", "detail": "chave de API da organização"}
     if own:

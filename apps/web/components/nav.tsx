@@ -64,9 +64,9 @@ export function Nav() {
         </nav>
         {session ? (
           <div className="shrink-0 md:mt-6 md:border-t md:border-line md:pt-4">
-            <p className="hidden truncate text-sm font-medium md:block" title={session.user.email}>
+            <Link href="/account" className="hidden truncate text-sm font-medium hover:underline md:block" title={`${session.user.email} · sua conta`}>
               {session.user.name}
-            </p>
+            </Link>
             <p className="hidden text-xs text-muted md:block">{ROLE_LABELS[session.role]}</p>
             <button
               type="button"
