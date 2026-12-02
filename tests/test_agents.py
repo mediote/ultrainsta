@@ -19,21 +19,6 @@ AGENT = {
 
 
 @pytest.fixture
-def client(tmp_path, monkeypatch):
-    env_file = tmp_path / ".env"
-    env_file.write_text(
-        "INSTAGRAM_ACCESS_TOKEN=t\nINSTAGRAM_APP_SECRET=s\nINSTAGRAM_VERIFY_TOKEN=v\n"
-        f"INSTAGRAM_BUSINESS_ACCOUNT_ID={ACCOUNT_ID}\nINSTAGRAM_DATA_DIR={tmp_path / 'data'}\n"
-    )
-    monkeypatch.setenv("INSTAGRAM_ENV_FILE", str(env_file))
-    for name in ("LANGFUSE_PUBLIC_KEY", "LANGFUSE_SECRET_KEY", "LANGFUSE_BASE_URL", "LANGFUSE_HOST", "DATABASE_URL"):
-        monkeypatch.delenv(name, raising=False)
-    from insta_api.main import admin_app
-
-    return TestClient(admin_app)
-
-
-@pytest.fixture
 def world(monkeypatch):
     """IA e Instagram simulados. `sent` registra tudo o que SERIA enviado de verdade."""
     from insta_core import ai, graph
@@ -49,7 +34,7 @@ def world(monkeypatch):
     monkeypatch.setattr(ai, "auth_status", lambda: {"logged_in": True, "method": "api_key", "detail": "teste"})
     from insta_worker import main as worker
 
-    monkeypatch.setattr(worker, "_ai_checked_at", 0.0)
+    monkeypatch.setattr(worker, "_ai_seen", {})
     monkeypatch.setattr(graph, "send_dm", lambda recipient, text: state["sent"].append(("dm", recipient, text)) or "mid-1")
     monkeypatch.setattr(graph, "reply_to_comment", lambda comment, text: state["sent"].append(("comment", comment, text)) or "reply-1")
     return state
@@ -240,7 +225,7 @@ def test_worker_without_ai_credential_leaves_events_untouched(client, world, mon
     from insta_worker import main as worker
 
     monkeypatch.setattr(ai, "auth_status", lambda: {"logged_in": False, "method": "none", "detail": "sem credencial"})
-    monkeypatch.setattr(worker, "_ai_checked_at", 0.0)
+    monkeypatch.setattr(worker, "_ai_seen", {})
     client.post("/api/agents", json=AGENT)
     event_id = add_event()
     assert tick() == 0 and event(client, event_id)["agent_state"] is None and world["sent"] == []

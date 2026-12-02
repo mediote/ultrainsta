@@ -53,6 +53,9 @@ class Settings:
     receiver_url: str
     admin_hosts: list[str]
     database_url: str
+    secret_key: str
+    cookie_secure: bool
+    signup_open: bool
     langfuse_public_key: str
     langfuse_secret_key: str
     langfuse_base_url: str
@@ -132,6 +135,9 @@ def get_settings() -> Settings:
         admin_port=int(get("INSTA_ADMIN_PORT", "3791")),
         receiver_url=get("INSTA_RECEIVER_URL", f"http://127.0.0.1:{get('INSTAGRAM_PORT', '3790')}").rstrip("/"),
         database_url=get("DATABASE_URL"),
+        secret_key=get("INSTA_SECRET_KEY"),
+        cookie_secure=get("INSTA_COOKIE_SECURE", "0") == "1",
+        signup_open=get("INSTA_SIGNUP_OPEN", "1") == "1",
         langfuse_public_key=get("LANGFUSE_PUBLIC_KEY"),
         langfuse_secret_key=get("LANGFUSE_SECRET_KEY"),
         langfuse_base_url=get("LANGFUSE_BASE_URL", get("LANGFUSE_HOST")).rstrip("/"),

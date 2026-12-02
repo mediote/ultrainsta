@@ -13,7 +13,7 @@ import logging
 import signal
 import time
 
-from insta_core import agents, ai, store
+from insta_core import agents, ai, store, tenancy
 from insta_core.config import get_settings
 
 POLL_SECONDS = 3
@@ -22,25 +22,27 @@ HEARTBEAT_KEY = "worker_heartbeat"
 AI_KEY = "worker_ai"  # credencial de IA vista pelo worker, para o painel mostrar
 AI_CHECK_SECONDS = 60
 
-_ai_checked_at = 0.0
-_ai_ok = False
+_ai_seen: dict[int, tuple[float, bool]] = {}  # organização -> (quando conferi, tem credencial)
 
 logger = logging.getLogger("insta_worker")
 
 
-async def tick() -> int:
-    db = get_settings().db_path
-    store.set_setting(db, HEARTBEAT_KEY, str(int(time.time())))
-    global _ai_checked_at, _ai_ok
-    if time.time() - _ai_checked_at > AI_CHECK_SECONDS:
+def _ai_available(db, org_id: int) -> bool:
+    checked_at, ok = _ai_seen.get(org_id, (0.0, False))
+    if time.time() - checked_at > AI_CHECK_SECONDS:
         auth = ai.auth_status()
-        _ai_checked_at, _ai_ok = time.time(), bool(auth["logged_in"])
-        store.set_setting(db, AI_KEY, f"{'1' if _ai_ok else '0'}|{auth['detail']}")
-        if not _ai_ok:
-            logger.warning("sem credencial de IA: os agentes não vão rodar (%s)", auth["detail"])
-    if not _ai_ok:
+        ok = bool(auth["logged_in"])
+        _ai_seen[org_id] = (time.time(), ok)
+        store.set_org_setting(db, AI_KEY, f"{'1' if ok else '0'}|{auth['detail']}")
+        if not ok:
+            logger.warning("organização %s sem credencial de IA: os agentes dela não vão rodar", org_id)
+    return ok
+
+
+async def _tick_org(db, org_id: int) -> int:
+    if not _ai_available(db, org_id):
         return 0  # sem IA os eventos ficam intocados, em vez de virarem erro
-    if store.get_setting(db, agents.PAUSED_KEY) == "1":
+    if store.get_org_setting(db, agents.PAUSED_KEY) == "1":
         return 0
     if not any(agent["enabled"] for agent in store.list_agents(db)):
         return 0  # sem agente ativo, os eventos ficam intocados para quando houver um
@@ -54,9 +56,20 @@ async def tick() -> int:
             continue
         handled += 1
         if record:
-            logger.info("evento %s -> %s (%s) em %d ms", row["id"], record["outcome"], record["agent_name"], record["duration_ms"])
+            logger.info("org %s evento %s -> %s (%s) em %d ms", org_id, row["id"], record["outcome"], record["agent_name"], record["duration_ms"])
         else:
-            logger.info("evento %s sem agente para o canal %s", row["id"], row["kind"])
+            logger.info("org %s evento %s sem agente para o canal %s", org_id, row["id"], row["kind"])
+    return handled
+
+
+async def tick() -> int:
+    """Uma passada por todas as organizações, cada uma no seu próprio escopo de dados."""
+    db = get_settings().db_path
+    store.set_setting(db, HEARTBEAT_KEY, str(int(time.time())))
+    handled = 0
+    for org_id in store.list_org_ids(db):
+        with tenancy.org_scope(org_id):
+            handled += await _tick_org(db, org_id)
     return handled
 
 

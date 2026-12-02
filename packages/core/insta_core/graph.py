@@ -13,6 +13,7 @@ from typing import Any
 
 import httpx
 
+from . import store
 from .config import get_settings
 
 
@@ -25,10 +26,21 @@ class GraphError(Exception):
         self.code = code
 
 
+def _account() -> dict:
+    """Conta do Instagram da organização ativa. Sem conta conectada, nenhuma chamada sai."""
+    account = store.active_account(get_settings().db_path)
+    if account is None:
+        raise GraphError("nenhuma conta do Instagram conectada a esta organização")
+    return account
+
+
+def _account_id() -> str:
+    return _account()["ig_user_id"]
+
+
 def call(method: str, path: str, *, json_body: dict | None = None, timeout: float = 120, **fields: Any) -> dict:
     s = get_settings()
-    if not s.access_token:
-        raise GraphError("INSTAGRAM_ACCESS_TOKEN vazio no .env")
+    account = _account()
     kwargs: dict[str, Any] = {}
     if json_body is not None:
         kwargs["json"] = json_body
@@ -40,7 +52,7 @@ def call(method: str, path: str, *, json_body: dict | None = None, timeout: floa
         response = httpx.request(
             method,
             f"{s.api_base}/{path.lstrip('/')}",
-            headers={"Authorization": f"Bearer {s.access_token}"},
+            headers={"Authorization": f"Bearer {account['token']}"},
             timeout=timeout,
             **kwargs,
         )
@@ -63,16 +75,16 @@ def account() -> dict:
 
 
 def subscriptions() -> list[dict]:
-    return call("GET", f"{get_settings().account_id}/subscribed_apps", timeout=30).get("data", [])
+    return call("GET", f"{_account_id()}/subscribed_apps", timeout=30).get("data", [])
 
 
 def subscribe(fields: str) -> dict:
-    return call("POST", f"{get_settings().account_id}/subscribed_apps", subscribed_fields=fields, timeout=30)
+    return call("POST", f"{_account_id()}/subscribed_apps", subscribed_fields=fields, timeout=30)
 
 
 def publishing_limit() -> dict:
     data = call(
-        "GET", f"{get_settings().account_id}/content_publishing_limit", fields="quota_usage,config", timeout=30
+        "GET", f"{_account_id()}/content_publishing_limit", fields="quota_usage,config", timeout=30
     ).get("data", [])
     first = data[0] if data else {}
     return {"used": first.get("quota_usage", 0), "total": first.get("config", {}).get("quota_total")}
@@ -91,7 +103,7 @@ def reply_to_comment(comment_id: str, text: str) -> str:
 
 def send_dm(recipient_id: str, text: str) -> str:
     body = {"recipient": {"id": recipient_id}, "message": {"text": text}}
-    return str(call("POST", f"{get_settings().account_id}/messages", json_body=body).get("message_id", ""))
+    return str(call("POST", f"{_account_id()}/messages", json_body=body).get("message_id", ""))
 
 
 MEDIA_FIELDS = "id,caption,media_type,media_product_type,permalink,timestamp,like_count,comments_count,thumbnail_url,media_url"
@@ -99,7 +111,7 @@ INSIGHT_METRICS = "reach,saved,shares,views,total_interactions"
 
 
 def list_media(limit: int = 12) -> list[dict]:
-    return call("GET", f"{get_settings().account_id}/media", fields=MEDIA_FIELDS, limit=limit, timeout=60).get("data", [])
+    return call("GET", f"{_account_id()}/media", fields=MEDIA_FIELDS, limit=limit, timeout=60).get("data", [])
 
 
 def media_insights(media_id: str) -> dict[str, int]:
@@ -140,7 +152,7 @@ def carousel_urls(post_dir: Path) -> tuple[list[str], str]:
         raise GraphError(f"um carrossel precisa de 2 a 10 imagens; achei {len(images)}")
     if len(caption) > 2200:
         raise GraphError(f"legenda com {len(caption)} caracteres; o limite é 2200")
-    urls = [f"{s.public_base}/media/{post_dir.name}/{image.name}" for image in images]
+    urls = [f"{s.public_base}/media/{post_dir.parent.name}/{post_dir.name}/{image.name}" for image in images]
     for url in urls:  # a Meta precisa conseguir baixar cada imagem
         try:
             r = httpx.get(url, headers={"User-Agent": "facebookexternalhit/1.1"}, timeout=30)
@@ -157,13 +169,13 @@ def publish_carousel(post_dir: Path, on_progress=None) -> dict[str, str]:
     urls, caption = carousel_urls(post_dir)
     children = []
     for index, url in enumerate(urls, start=1):
-        container = call("POST", f"{s.account_id}/media", image_url=url, is_carousel_item="true")["id"]
+        container = call("POST", f"{_account_id()}/media", image_url=url, is_carousel_item="true")["id"]
         _wait_finished(container, f"imagem {index}")
         children.append(container)
         if on_progress:
             on_progress(index, len(urls))
-    carousel = call("POST", f"{s.account_id}/media", media_type="CAROUSEL", children=",".join(children), caption=caption)["id"]
+    carousel = call("POST", f"{_account_id()}/media", media_type="CAROUSEL", children=",".join(children), caption=caption)["id"]
     _wait_finished(carousel, "carrossel")
-    media_id = str(call("POST", f"{s.account_id}/media_publish", creation_id=carousel)["id"])
+    media_id = str(call("POST", f"{_account_id()}/media_publish", creation_id=carousel)["id"])
     permalink = str(call("GET", media_id, fields="permalink", timeout=30).get("permalink", ""))
     return {"media_id": media_id, "permalink": permalink}

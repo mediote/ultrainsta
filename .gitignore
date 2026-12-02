@@ -9,3 +9,4 @@ data/
 .playwright-mcp/
 apps/web/node_modules/
 apps/web/.next/
+.superpowers/

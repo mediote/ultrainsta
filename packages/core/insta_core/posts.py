@@ -10,7 +10,12 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import config
+from . import config, tenancy
+
+def _root() -> Path:
+    """Pasta de posts da organização ativa: posts/<id da organização>/."""
+    return config.POSTS_DIR / str(tenancy.current_org())
+
 
 SAFE_NAME = re.compile(r"^[a-z0-9][a-z0-9-]*$")
 SAFE_IMAGE = re.compile(r"^[a-z0-9][a-z0-9-]*\.jpg$")
@@ -32,13 +37,13 @@ class Post:
 
     @property
     def path(self) -> Path:
-        return config.POSTS_DIR / self.name
+        return _root() / self.name
 
 
 def post_dir(name: str) -> Path:
     if not SAFE_NAME.match(name):
         raise PostError("nome de post inválido")
-    path = config.POSTS_DIR / name
+    path = _root() / name
     if not path.is_dir():
         raise PostError(f"post {name} não existe")
     return path
@@ -82,9 +87,9 @@ def get_post(name: str) -> Post:
 
 
 def list_posts() -> list[Post]:
-    if not config.POSTS_DIR.is_dir():
+    if not _root().is_dir():
         return []
-    names = sorted((p.name for p in config.POSTS_DIR.iterdir() if p.is_dir() and SAFE_NAME.match(p.name)), reverse=True)
+    names = sorted((p.name for p in _root().iterdir() if p.is_dir() and SAFE_NAME.match(p.name)), reverse=True)
     return [get_post(name) for name in names]
 
 
@@ -115,7 +120,7 @@ def new_name(topic: str, today: str) -> str:
     slug = re.sub(r"[^a-z0-9]+", "-", ascii_topic).strip("-")[:48].strip("-") or "post"
     base = f"{today}-{slug}"
     name, suffix = base, 2
-    while (config.POSTS_DIR / name).exists():
+    while (_root() / name).exists():
         name, suffix = f"{base}-{suffix}", suffix + 1
     return name
 
@@ -124,7 +129,7 @@ def write_content(name: str, content: dict, fact_check: list[str] | None = None,
     """Grava post.json. Com create=True, cria a pasta do post."""
     if not SAFE_NAME.match(name):
         raise PostError("nome de post inválido")
-    path = config.POSTS_DIR / name
+    path = _root() / name
     if create:
         path.mkdir(parents=True, exist_ok=False)
     elif not path.is_dir():

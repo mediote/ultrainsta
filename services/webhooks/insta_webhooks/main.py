@@ -15,7 +15,7 @@ from typing import Annotated
 from fastapi import BackgroundTasks, FastAPI, Header, HTTPException, Query, Request
 from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse
 
-from insta_core import pages, posts, store
+from insta_core import pages, posts, store, tenancy
 from insta_core.config import Settings, get_settings
 from insta_core.events import parse_payload
 
@@ -50,18 +50,27 @@ def process_delivery(raw_body: bytes) -> None:
     except ValueError:
         logger.warning("entrega com JSON inválido (%d bytes) descartada", len(raw_body))
         return
-    events = parse_payload(payload, settings.account_id)
-    if not events:
-        logger.info("entrega sem comentário ou mensagem aproveitável (%d bytes)", len(raw_body))
-    for event in events:
-        if event.is_self:
-            logger.info("ignorado (própria conta): %s", event.key)
+    entries = payload.get("entry") if isinstance(payload, dict) else None
+    for entry in entries or []:
+        ig_id = str(entry.get("id") or "") if isinstance(entry, dict) else ""
+        account = store.account_by_ig_id(settings.db_path, ig_id) if ig_id else None
+        if account is None:
+            # Conta que ninguém conectou: não há organização para receber o evento.
+            logger.warning("entrega para conta desconhecida (%s) descartada", ig_id or "sem id")
             continue
-        if store.insert_event(settings.db_path, event):
-            who = f"@{event.username}" if event.username else event.sender_id
-            logger.info("novo %s de %s: %s", event.kind, who, event.key)
-        else:
-            logger.info("duplicado: %s", event.key)
+        with tenancy.org_scope(account["org_id"]):
+            events = parse_payload({"entry": [entry]}, ig_id)
+            if not events:
+                logger.info("entrega sem comentário ou mensagem aproveitável (conta %s)", ig_id)
+            for event in events:
+                if event.is_self:
+                    logger.info("ignorado (própria conta): %s", event.key)
+                    continue
+                if store.insert_event(settings.db_path, event, account["id"]):
+                    who = f"@{event.username}" if event.username else event.sender_id
+                    logger.info("novo %s de %s: %s", event.kind, who, event.key)
+                else:
+                    logger.info("duplicado: %s", event.key)
 
 
 @app.get("/health", response_class=PlainTextResponse)
@@ -69,11 +78,12 @@ def health() -> str:
     return "ok"
 
 
-@app.get("/media/{post}/{filename}")
-def post_image(post: str, filename: str) -> FileResponse:
-    """Serve só os JPEGs de posts/<post>/slides, para a Meta buscar ao publicar."""
+@app.get("/media/{org_id}/{post}/{filename}")
+def post_image(org_id: int, post: str, filename: str) -> FileResponse:
+    """Serve só os JPEGs de posts/<organização>/<post>/slides, para a Meta buscar ao publicar."""
     try:
-        path = posts.slide_path(post, filename)
+        with tenancy.org_scope(org_id):
+            path = posts.slide_path(post, filename)
     except posts.PostError:
         raise HTTPException(status_code=404, detail="not found") from None
     return FileResponse(path, media_type="image/jpeg")

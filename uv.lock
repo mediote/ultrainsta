@@ -917,6 +917,7 @@ name = "insta-core"
 version = "0.2.0"
 source = { editable = "packages/core" }
 dependencies = [
+    { name = "cryptography" },
     { name = "httpx" },
     { name = "psycopg", extra = ["binary"] },
     { name = "pydantic" },
@@ -936,6 +937,7 @@ render = [
 [package.metadata]
 requires-dist = [
     { name = "claude-agent-sdk", marker = "extra == 'ai'", specifier = ">=0.2.189" },
+    { name = "cryptography", specifier = ">=51.0.0" },
     { name = "httpx", specifier = ">=0.27" },
     { name = "langchain-core", marker = "extra == 'ai'", specifier = ">=1.0,<2.0" },
     { name = "langfuse", marker = "extra == 'ai'", specifier = ">=5.3" },

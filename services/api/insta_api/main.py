@@ -16,20 +16,53 @@ from html import unescape
 from typing import Annotated, Literal
 
 import httpx
-from fastapi import Depends, FastAPI, HTTPException, Query
-from fastapi.responses import FileResponse
+from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.sse import EventSourceResponse, ServerSentEvent
 from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from insta_core import agents, ai, graph, posts, slides, store, tracing
+from insta_core import agents, ai, auth, crypto, graph, posts, slides, store, tenancy, tracing
 from insta_core.config import get_settings
 
 admin_app = FastAPI(title="ui-insta-agent admin", docs_url=None, redoc_url=None, openapi_url=None)
 # Bloqueia DNS rebinding: só atende quando o navegador pediu localhost.
 # No Docker Compose o Next chama este serviço pelo nome ("admin"), definido em INSTA_ADMIN_HOSTS.
 admin_app.add_middleware(TrustedHostMiddleware, allowed_hosts=[*get_settings().admin_hosts, "testserver"])
+
+SESSION_COOKIE = "insta_session"
+PUBLIC_PATHS = {"/api/auth/login", "/api/auth/signup", "/api/auth/logout"}
+
+
+@admin_app.middleware("http")
+async def require_session(request: Request, call_next):
+    """Toda rota exige sessão válida, roda no escopo da organização da sessão e respeita o papel.
+
+    - leitor: só consulta; editor: também age (responder, publicar, agentes);
+    - administração (/api/settings) é de administradores e donos.
+    """
+    path = request.url.path
+    if path in PUBLIC_PATHS or not path.startswith("/api/"):
+        return await call_next(request)
+    session = await run_in_threadpool(auth.resolve_session, request.cookies.get(SESSION_COOKIE))
+    if session is None:
+        return JSONResponse({"detail": "faça login para continuar"}, status_code=401)
+    role = session["role"]
+    if path.startswith("/api/settings") and not auth.role_at_least(role, "admin"):
+        return JSONResponse({"detail": "só administradores acessam a administração"}, status_code=403)
+    if request.method not in ("GET", "HEAD", "OPTIONS") and not path.startswith("/api/auth/") and not auth.role_at_least(role, "editor"):
+        return JSONResponse({"detail": "seu papel só permite consulta"}, status_code=403)
+    tenancy.set_org(session["organization"]["id"])
+    tenancy.set_user({**session["user"], "role": role})
+    request.state.session = session
+    return await call_next(request)
+
+
+def _audit(action: str, detail: str = "") -> None:
+    user = tenancy.current_user()
+    store.audit(get_settings().db_path, action, detail, user.get("id"), user.get("email", ""))
+
 
 MAX_COMMENT_REPLY = 2200
 MAX_DM = 1000
@@ -334,7 +367,7 @@ def status() -> Status:
         public_base=s.public_base,
         pending=store.count_events(s.db_path, "pending"),
         credentials={
-            "INSTAGRAM_ACCESS_TOKEN": bool(s.access_token),
+            "INSTAGRAM_ACCESS_TOKEN": store.active_account(s.db_path) is not None,
             "INSTAGRAM_APP_SECRET": bool(s.app_secret),
             "INSTAGRAM_VERIFY_TOKEN": bool(s.verify_token),
         },
@@ -404,6 +437,7 @@ def reply_event(event_id: int, body: ReplyIn) -> ReplyOut:
         raise _graph_error(exc) from None
     db = get_settings().db_path
     store.record_reply(db, event_id, text, reply_id)
+    _audit("event.reply", f"evento {event_id} ({row['kind']})")
     return ReplyOut(event=_event_out(_get_event(event_id)), reply_id=reply_id)
 
 
@@ -513,6 +547,7 @@ def publish_post(name: str, body: PublishIn) -> PostOut:
         result = graph.publish_carousel(post.path)
     except graph.GraphError as exc:
         raise _graph_error(exc) from None
+    _audit("post.publish", f"{name} -> {result['permalink']}")
     return _post_out(posts.mark_published(name, result["media_id"], result["permalink"]))
 
 
@@ -642,7 +677,7 @@ def agents_state() -> AgentsState:
     worker = Check(ok=beat > 0 and age < 30, detail=f"último sinal há {age} s" if beat else "nunca rodou: suba o serviço worker")
     langfuse_ok, langfuse_detail = tracing.check()
     # A credencial que importa é a do worker (é ele quem roda os agentes); sem worker, vale a deste processo.
-    seen = store.get_setting(s.db_path, "worker_ai")
+    seen = store.get_org_setting(s.db_path, "worker_ai")
     if worker.ok and "|" in seen:
         flag, detail = seen.split("|", 1)
         ai_check = Check(ok=flag == "1", detail=detail)
@@ -650,7 +685,7 @@ def agents_state() -> AgentsState:
         auth = ai.auth_status()
         ai_check = Check(ok=bool(auth["logged_in"]), detail=str(auth["detail"]))
     return AgentsState(
-        paused=store.get_setting(s.db_path, agents.PAUSED_KEY) == "1",
+        paused=store.get_org_setting(s.db_path, agents.PAUSED_KEY) == "1",
         worker=worker,
         langfuse=Check(ok=langfuse_ok, detail=langfuse_detail),
         ai=ai_check,
@@ -661,7 +696,8 @@ def agents_state() -> AgentsState:
 @admin_app.post("/api/agents/pause")
 def pause_agents(body: PauseIn) -> AgentsState:
     """Interruptor geral: com pausa, nenhum agente responde nem rascunha."""
-    store.set_setting(get_settings().db_path, agents.PAUSED_KEY, "1" if body.paused else "0")
+    store.set_org_setting(get_settings().db_path, agents.PAUSED_KEY, "1" if body.paused else "0")
+    _audit("agents.pause" if body.paused else "agents.resume")
     return agents_state()
 
 
@@ -672,13 +708,17 @@ def list_agents() -> list[AgentOut]:
 
 @admin_app.post("/api/agents")
 def create_agent(body: AgentIn) -> AgentOut:
-    return AgentOut(**store.create_agent(get_settings().db_path, _check_agent(body)))
+    created = store.create_agent(get_settings().db_path, _check_agent(body))
+    _audit("agent.create", f"{created['name']} (ativo: {created['enabled']}, modo: {created['mode']})")
+    return AgentOut(**created)
 
 
 @admin_app.put("/api/agents/{agent_id}")
 def update_agent(agent_id: int, body: AgentIn) -> AgentOut:
     _get_agent(agent_id)
-    return AgentOut(**store.update_agent(get_settings().db_path, agent_id, _check_agent(body)))
+    updated = store.update_agent(get_settings().db_path, agent_id, _check_agent(body))
+    _audit("agent.update", f"{updated['name']} (ativo: {updated['enabled']}, modo: {updated['mode']})")
+    return AgentOut(**updated)
 
 
 @admin_app.post("/api/agents/{agent_id}/delete")
@@ -709,3 +749,250 @@ def list_runs(
     agent_id: Annotated[int | None, Query()] = None,
 ) -> list[RunOut]:
     return [RunOut(**run) for run in store.list_runs(get_settings().db_path, limit, agent_id)]
+
+
+# ── login ───────────────────────────────────────────────────────────────────
+
+
+class SignupIn(BaseModel):
+    email: str = Field(pattern=r"^[^@\s]+@[^@\s]+\.[^@\s]+$", max_length=200)
+    password: str = Field(min_length=12, max_length=200)
+    name: str = Field(min_length=1, max_length=80)
+    organization: str = Field(default="", max_length=80)
+
+
+class LoginIn(BaseModel):
+    email: str = Field(max_length=200)
+    password: str = Field(max_length=200)
+
+
+class SessionOut(BaseModel):
+    user: dict
+    organization: dict
+    role: str
+
+
+def _start_session(response: Response, token: str) -> SessionOut:
+    response.set_cookie(
+        SESSION_COOKIE, token, max_age=auth.SESSION_SECONDS, httponly=True, samesite="lax",
+        secure=get_settings().cookie_secure, path="/",
+    )
+    return SessionOut(**auth.resolve_session(token))
+
+
+@admin_app.post("/api/auth/signup")
+def signup(body: SignupIn, response: Response) -> SessionOut:
+    try:
+        token = auth.signup(body.email, body.name, body.password, body.organization)
+    except auth.AuthError as exc:
+        raise HTTPException(status_code=exc.status, detail=str(exc)) from None
+    return _start_session(response, token)
+
+
+@admin_app.post("/api/auth/login")
+def login(body: LoginIn, response: Response) -> SessionOut:
+    try:
+        token = auth.login(body.email, body.password)
+    except auth.AuthError as exc:
+        raise HTTPException(status_code=exc.status, detail=str(exc)) from None
+    if not token:
+        raise HTTPException(status_code=401, detail="e-mail ou senha incorretos")
+    return _start_session(response, token)
+
+
+@admin_app.post("/api/auth/logout")
+def logout(request: Request, response: Response) -> dict[str, bool]:
+    auth.logout(request.cookies.get(SESSION_COOKIE))
+    response.delete_cookie(SESSION_COOKIE, path="/")
+    return {"ok": True}
+
+
+@admin_app.get("/api/auth/me")
+def me(request: Request) -> SessionOut:
+    return SessionOut(**request.state.session)
+
+
+# ── administração da organização (administradores e donos) ──────────────────
+
+SECRET_LABELS = {
+    "anthropic_api_key": "Chave de API da Anthropic",
+    "claude_oauth_token": "Token de assinatura Claude (claude setup-token)",
+}
+
+
+class SecretStatus(BaseModel):
+    key: str
+    label: str
+    set: bool
+    hint: str = ""
+    updated_at: int | None = None
+
+
+class SettingsOut(BaseModel):
+    organization: dict
+    secrets: list[SecretStatus]
+    ai: Check
+    encryption: Check
+
+
+class SecretIn(BaseModel):
+    value: str = Field(min_length=8, max_length=4000)
+
+
+class MemberIn(BaseModel):
+    email: str = Field(pattern=r"^[^@\s]+@[^@\s]+\.[^@\s]+$", max_length=200)
+    name: str = Field(min_length=1, max_length=80)
+    role: Literal["viewer", "editor", "admin", "owner"]
+    password: str = Field(min_length=12, max_length=200)
+
+
+class MemberOut(BaseModel):
+    id: int
+    email: str
+    name: str
+    role: str
+
+
+class AccountIn(BaseModel):
+    token: str = Field(min_length=20, max_length=1000)
+
+
+class AccountOut(BaseModel):
+    id: int
+    ig_user_id: str
+    username: str = ""
+    created_at: int | None = None
+
+
+class AuditOut(BaseModel):
+    id: int
+    user_email: str
+    action: str
+    detail: str
+    created_at: int
+
+
+class OrganizationIn(BaseModel):
+    name: str = Field(min_length=2, max_length=80)
+
+
+def _secret_key(key: str) -> str:
+    if key not in SECRET_LABELS:
+        raise HTTPException(status_code=422, detail=f"segredo desconhecido; aceitos: {', '.join(SECRET_LABELS)}")
+    return key
+
+
+@admin_app.get("/api/settings")
+def get_org_settings(request: Request) -> SettingsOut:
+    s = get_settings()
+    try:
+        hints = store.secret_hints(s.db_path)
+        crypto.encrypt("teste")
+        encryption = Check(ok=True, detail="segredos cifrados com a INSTA_SECRET_KEY")
+    except crypto.CryptoError as exc:
+        hints, encryption = {}, Check(ok=False, detail=str(exc))
+    auth_state = ai.auth_status() if encryption.ok else {"logged_in": False, "detail": "sem chave de cifra"}
+    return SettingsOut(
+        organization=request.state.session["organization"],
+        secrets=[
+            SecretStatus(key=key, label=label, set=key in hints, **hints.get(key, {}))
+            for key, label in SECRET_LABELS.items()
+        ],
+        ai=Check(ok=bool(auth_state["logged_in"]), detail=str(auth_state["detail"])),
+        encryption=encryption,
+    )
+
+
+@admin_app.put("/api/settings/organization")
+def rename_organization(body: OrganizationIn) -> dict:
+    org_id = tenancy.current_org()
+    with store.connect(get_settings().db_path) as db:
+        db.execute("UPDATE organizations SET name = ? WHERE id = ?", (body.name.strip(), org_id))
+    _audit("organization.rename", body.name.strip())
+    return {"id": org_id, "name": body.name.strip()}
+
+
+@admin_app.put("/api/settings/secrets/{key}")
+def set_secret(key: str, body: SecretIn) -> SecretStatus:
+    """Grava um segredo. O valor nunca volta por nenhuma rota: só dá para trocar ou apagar."""
+    key = _secret_key(key)
+    try:
+        store.set_secret(get_settings().db_path, key, body.value.strip())
+    except crypto.CryptoError as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from None
+    _audit("secret.set", key)
+    return SecretStatus(key=key, label=SECRET_LABELS[key], set=True, hint=crypto.hint(body.value.strip()))
+
+
+@admin_app.post("/api/settings/secrets/{key}/clear")
+def clear_secret(key: str) -> SecretStatus:
+    key = _secret_key(key)
+    store.clear_secret(get_settings().db_path, key)
+    _audit("secret.clear", key)
+    return SecretStatus(key=key, label=SECRET_LABELS[key], set=False)
+
+
+@admin_app.get("/api/settings/members")
+def list_members() -> list[MemberOut]:
+    return [MemberOut(**member) for member in auth.list_members(tenancy.current_org())]
+
+
+@admin_app.post("/api/settings/members")
+def add_member(body: MemberIn) -> MemberOut:
+    try:
+        member = auth.add_member(
+            tenancy.current_org(), body.email, body.name, body.role, body.password, tenancy.current_user()["role"]
+        )
+    except auth.AuthError as exc:
+        raise HTTPException(status_code=exc.status, detail=str(exc)) from None
+    _audit("member.add", f"{member['email']} como {member['role']}")
+    return MemberOut(**member)
+
+
+@admin_app.post("/api/settings/members/{user_id}/remove")
+def remove_member(user_id: int) -> dict[str, bool]:
+    try:
+        auth.remove_member(tenancy.current_org(), user_id, tenancy.current_user()["role"])
+    except auth.AuthError as exc:
+        raise HTTPException(status_code=exc.status, detail=str(exc)) from None
+    _audit("member.remove", f"usuário {user_id}")
+    return {"removed": True}
+
+
+@admin_app.get("/api/settings/accounts")
+def list_accounts() -> list[AccountOut]:
+    return [AccountOut(**account) for account in store.list_accounts(get_settings().db_path)]
+
+
+@admin_app.post("/api/settings/accounts")
+def add_account(body: AccountIn) -> AccountOut:
+    """Conecta uma conta do Instagram por token. Confere o token na Meta antes de guardar (cifrado)."""
+    s = get_settings()
+    try:
+        response = httpx.get(
+            f"{s.api_base}/me", params={"fields": "user_id,username"},
+            headers={"Authorization": f"Bearer {body.token.strip()}"}, timeout=30,
+        )
+        data = response.json()
+    except (httpx.HTTPError, ValueError):
+        raise HTTPException(status_code=502, detail="não consegui falar com a Meta para conferir o token") from None
+    if not response.is_success or "user_id" not in data:
+        raise HTTPException(status_code=422, detail="a Meta recusou este token; gere outro no painel do app")
+    if store.account_by_ig_id(s.db_path, str(data["user_id"])) is not None:
+        raise HTTPException(status_code=409, detail="esta conta do Instagram já está conectada a uma organização")
+    account = store.add_account(s.db_path, str(data["user_id"]), data.get("username", ""), body.token.strip())
+    _audit("account.add", f"@{account['username']} ({account['ig_user_id']})")
+    return AccountOut(**account)
+
+
+@admin_app.post("/api/settings/accounts/{account_id}/remove")
+def remove_account(account_id: int) -> dict[str, bool]:
+    if not store.remove_account(get_settings().db_path, account_id):
+        raise HTTPException(status_code=404, detail="conta não encontrada")
+    _audit("account.remove", f"conta {account_id}")
+    return {"removed": True}
+
+
+@admin_app.get("/api/settings/audit")
+def list_audit(limit: Annotated[int, Query(ge=1, le=500)] = 100) -> list[AuditOut]:
+    return [AuditOut(**entry) for entry in store.list_audit(get_settings().db_path, limit)]

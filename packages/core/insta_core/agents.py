@@ -83,7 +83,7 @@ def gate(state: State) -> dict:
         return {"outcome": outcome, "reason": reason, "steps": [_step("gate", reason, started)]}
 
     if not state.get("dry_run"):
-        if store.get_setting(db, PAUSED_KEY) == "1":
+        if store.get_org_setting(db, PAUSED_KEY) == "1":
             return stop("skipped", "agentes pausados no painel")
         now = int(time.time())
         if event["kind"] == "message" and now - int(event.get("received_at") or now) > DM_WINDOW_SECONDS:

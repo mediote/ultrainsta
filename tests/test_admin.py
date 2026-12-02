@@ -6,31 +6,15 @@ from fastapi.testclient import TestClient
 ACCOUNT_ID = "17841448417907249"
 
 
-@pytest.fixture
-def env(tmp_path, monkeypatch):
-    env_file = tmp_path / ".env"
-    env_file.write_text(
-        "INSTAGRAM_ACCESS_TOKEN=token-de-teste\nINSTAGRAM_APP_SECRET=s\nINSTAGRAM_VERIFY_TOKEN=v\n"
-        f"INSTAGRAM_BUSINESS_ACCOUNT_ID={ACCOUNT_ID}\nINSTAGRAM_DATA_DIR={tmp_path / 'data'}\n"
-    )
-    monkeypatch.setenv("INSTAGRAM_ENV_FILE", str(env_file))
-    from insta_core import config
-
-    post = tmp_path / "posts" / "meu-post"
+@pytest.fixture(autouse=True)
+def post_folder(env):
+    """Um post de exemplo na pasta da organização inicial."""
+    post = env / "posts" / "1" / "meu-post"
     (post / "slides").mkdir(parents=True)
     for i in (1, 2):
         (post / "slides" / f"slide-0{i}.jpg").write_bytes(b"\xff\xd8\xff")
         (post / "slides" / f"slide-0{i}.html").write_text(f"<style>x{{}}</style><main><h2>Título {i}</h2><p>Corpo {i}</p></main>")
     (post / "caption.txt").write_text("legenda original")
-    monkeypatch.setattr(config, "POSTS_DIR", tmp_path / "posts")
-    return tmp_path
-
-
-@pytest.fixture
-def client(env):
-    from insta_api.main import admin_app
-
-    return TestClient(admin_app)
 
 
 @pytest.fixture
@@ -74,8 +58,9 @@ def test_public_receiver_has_no_admin_routes(env):
     from insta_webhooks.main import app
 
     public = TestClient(app)
-    for path in ("/api/status", "/api/events", "/api/posts", "/api/ai/options"):
+    for path in ("/api/status", "/api/events", "/api/posts", "/api/ai/options", "/api/auth/me", "/api/settings"):
         assert public.get(path).status_code == 404, path
+    assert public.post("/api/auth/login", json={"email": "a@b.example", "password": "x"}).status_code == 404
     assert public.post("/api/posts/meu-post/publish", json={"confirm": "meu-post"}).status_code == 404
 
 
@@ -163,7 +148,7 @@ def test_publish_needs_confirmation_and_never_republishes(client, env, monkeypat
     assert published == []
     r = client.post("/api/posts/meu-post/publish", json={"confirm": "meu-post"})
     assert r.status_code == 200 and r.json()["published"]["media_id"] == "123"
-    assert json.loads((env / "posts" / "meu-post" / "published.json").read_text())["permalink"].endswith("/p/x/")
+    assert json.loads((env / "posts" / "1" / "meu-post" / "published.json").read_text())["permalink"].endswith("/p/x/")
     assert client.post("/api/posts/meu-post/publish", json={"confirm": "meu-post"}).status_code == 409
     assert client.put("/api/posts/meu-post/caption", json={"text": "tarde demais"}).status_code == 409
     assert published == ["meu-post"]
@@ -297,10 +282,10 @@ def test_delete_only_removes_confirmed_drafts(client, env, monkeypatch):
     from insta_core import graph as real
 
     assert client.post("/api/posts/meu-post/delete", json={"confirm": "outro"}).status_code == 422
-    assert (env / "posts" / "meu-post").is_dir()
-    (env / "posts" / "publicado").mkdir()
-    (env / "posts" / "publicado" / "published.json").write_text("{}")
+    assert (env / "posts" / "1" / "meu-post").is_dir()
+    (env / "posts" / "1" / "publicado").mkdir()
+    (env / "posts" / "1" / "publicado" / "published.json").write_text("{}")
     assert client.post("/api/posts/publicado/delete", json={"confirm": "publicado"}).status_code == 409
     assert client.post("/api/posts/..%2f..%2fdata/delete", json={"confirm": "../../data"}).status_code == 404
     assert client.post("/api/posts/meu-post/delete", json={"confirm": "meu-post"}).json() == {"deleted": True}
-    assert not (env / "posts" / "meu-post").exists() and (env / "posts" / "publicado").is_dir()
+    assert not (env / "posts" / "1" / "meu-post").exists() and (env / "posts" / "1" / "publicado").is_dir()

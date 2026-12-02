@@ -161,28 +161,50 @@ def build_prompt(kind: str, context: dict[str, str], instruction: str = "") -> s
     return "\n".join(lines)
 
 
+SECRET_KEYS = {
+    "anthropic_api_key": "ANTHROPIC_API_KEY",
+    "claude_oauth_token": "CLAUDE_CODE_OAUTH_TOKEN",
+}
+
+
+def credential_env() -> dict[str, str]:
+    """Credencial de IA da organização ativa, como variável de ambiente para o processo do agente."""
+    from . import store, tenancy
+    from .config import get_settings
+
+    if tenancy.maybe_org() is None:
+        return {}
+    db = get_settings().db_path
+    for secret, variable in SECRET_KEYS.items():
+        value = store.get_secret(db, secret)
+        if value:
+            return {variable: value}
+    return {}
+
+
 def auth_status() -> dict[str, str | bool]:
-    """Qual credencial o Claude Code usaria agora. Nunca devolve segredos."""
+    """Qual credencial de IA vale agora: a da organização, senão a do ambiente. Nunca devolve segredos."""
+    own = credential_env()
+    if "ANTHROPIC_API_KEY" in own:
+        return {"logged_in": True, "method": "api_key", "detail": "chave de API da organização"}
+    if own:
+        return {"logged_in": True, "method": "subscription", "detail": "token de assinatura Claude da organização"}
     if os.environ.get("ANTHROPIC_API_KEY"):
-        return {"logged_in": True, "method": "api_key", "detail": "chave de API (ANTHROPIC_API_KEY)"}
+        return {"logged_in": True, "method": "api_key", "detail": "chave de API da plataforma (ANTHROPIC_API_KEY)"}
     if os.environ.get("CLAUDE_CODE_OAUTH_TOKEN"):
-        return {"logged_in": True, "method": "subscription", "detail": "assinatura Claude (CLAUDE_CODE_OAUTH_TOKEN)"}
+        return {"logged_in": True, "method": "subscription", "detail": "assinatura Claude da plataforma (CLAUDE_CODE_OAUTH_TOKEN)"}
     binary = shutil.which("claude")
     if not binary:
-        return {
-            "logged_in": False,
-            "method": "none",
-            "detail": "sem credencial: rode `claude setup-token` e ponha CLAUDE_CODE_OAUTH_TOKEN no .env",
-        }
+        return {"logged_in": False, "method": "none", "detail": "sem credencial de IA: cadastre uma chave em Administração"}
     try:
         out = subprocess.run([binary, "auth", "status"], capture_output=True, text=True, timeout=20).stdout
         data = json.loads(out)
     except (OSError, subprocess.TimeoutExpired, ValueError):
         return {"logged_in": False, "method": "unknown", "detail": "não consegui ler `claude auth status`"}
     if not data.get("loggedIn"):
-        return {"logged_in": False, "method": "none", "detail": "sem login: rode `claude` e use /login"}
+        return {"logged_in": False, "method": "none", "detail": "sem credencial de IA: cadastre uma chave em Administração"}
     plan = data.get("subscriptionType") or ""
-    return {"logged_in": True, "method": "subscription", "detail": f"assinatura Claude {plan}".strip()}
+    return {"logged_in": True, "method": "subscription", "detail": f"assinatura Claude {plan} desta máquina".strip()}
 
 
 _lock = asyncio.Lock()  # uma geração por vez, para respeitar os limites da assinatura
@@ -227,6 +249,7 @@ def _locked_down(model: str, skills: list[str] | None, instructions: str = "", *
         strict_mcp_config=True,  # ignora os servidores MCP configurados na máquina
         disallowed_tools=["mcp__*"],
         permission_mode="dontAsk",
+        env=credential_env(),  # chave da organização, quando houver; senão vale a do ambiente
         **extra,
     )
 

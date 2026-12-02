@@ -19,6 +19,7 @@ O CLI não responde comentários nem envia DMs.
 from __future__ import annotations
 
 import argparse
+import os
 import hashlib
 import hmac
 import json
@@ -30,7 +31,7 @@ from zoneinfo import ZoneInfo
 
 import httpx
 
-from . import graph, posts, store
+from . import graph, posts, store, tenancy
 from .config import env_file, get_settings
 
 DEFAULT_FIELDS = "comments,messages"
@@ -62,7 +63,6 @@ def cmd_status(_args) -> int:
     s = get_settings()
     print(f"arquivo de credenciais: {env_file()}")
     for name, value in [
-        ("INSTAGRAM_ACCESS_TOKEN", s.access_token),
         ("INSTAGRAM_APP_SECRET", s.app_secret),
         ("META_APP_SECRET (opcional)", s.meta_app_secret),
         ("INSTAGRAM_VERIFY_TOKEN", s.verify_token),
@@ -277,7 +277,9 @@ def main() -> None:
     p.add_argument("--base", help="URL base do receptor (padrão: http://127.0.0.1:<porta>)")
     p.set_defaults(func=cmd_smoke)
 
+    parser.add_argument("--org", type=int, default=int(os.environ.get("INSTA_ORG", "1")), help="id da organização (padrão: 1)")
     args = parser.parse_args()
+    tenancy.set_org(args.org)
     sys.exit(args.func(args))
 
 
