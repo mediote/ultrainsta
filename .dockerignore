@@ -1,0 +1,11 @@
+.venv
+.git
+data
+posts
+web
+.env
+.env.*
+.playwright-mcp
+__pycache__
+.pytest_cache
+tests

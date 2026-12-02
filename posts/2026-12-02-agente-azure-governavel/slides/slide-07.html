@@ -1,0 +1,36 @@
+<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><style>
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html, body { width: 1080px; height: 1350px; overflow: hidden; }
+body {
+  font-family: "Inter", -apple-system, "Helvetica Neue", Arial, sans-serif;
+  background: #0b1220; color: #f3f6fb;
+  display: flex; flex-direction: column; padding: 84px 88px 76px;
+  -webkit-font-smoothing: antialiased;
+}
+body::before {
+  content: ""; position: absolute; inset: 0;
+  background: radial-gradient(900px 700px at 100% 0%, rgba(61,220,151,.16), transparent 62%);
+}
+header, main, footer { position: relative; }
+header, footer {
+  display: flex; justify-content: space-between; align-items: center;
+  font-size: 30px; font-weight: 500; color: #9fb0c8; letter-spacing: .01em;
+}
+header .tag { color: #3ddc97; font-weight: 600; text-transform: uppercase; letter-spacing: .12em; font-size: 26px; }
+main { flex: 1; display: flex; flex-direction: column; justify-content: center; }
+.num { font-size: 190px; font-weight: 800; line-height: 1; color: #3ddc97; margin-bottom: 28px; letter-spacing: -.04em; }
+h1 { font-size: 92px; line-height: 1.07; font-weight: 800; letter-spacing: -.03em; text-wrap: balance; }
+h2 { font-size: 72px; line-height: 1.1; font-weight: 800; letter-spacing: -.025em; text-wrap: balance; }
+p { font-size: 45px; line-height: 1.36; color: #c9d4e4; margin-top: 40px; text-wrap: pretty; }
+p.lead { font-size: 48px; color: #f3f6fb; }
+p.loop { color: #3ddc97; font-weight: 600; margin-top: 28px; }
+ul { list-style: none; margin-top: 44px; }
+li { font-size: 47px; line-height: 1.2; padding: 19px 0; border-bottom: 2px solid rgba(159,176,200,.2);
+     display: flex; gap: 26px; align-items: baseline; }
+li::before { content: "✓"; color: #3ddc97; font-weight: 800; }
+.cta { margin-top: 48px; font-size: 42px; font-weight: 700; color: #3ddc97; }
+footer .next { color: #f3f6fb; font-weight: 600; }
+</style></head>
+<body><header><span class="tag">Agentes de IA na Azure</span><span>7/9</span></header>
+<main><div class="num">6</div><h2>Filtros de conteúdo</h2><p>Filtros integrados contra prompt injection, inclusive a indireta (que chega por documentos e ferramentas), e contra saídas inseguras.</p></main>
+<footer><span>@ultra_intelligence</span><span class="next">arraste →</span></footer></body></html>

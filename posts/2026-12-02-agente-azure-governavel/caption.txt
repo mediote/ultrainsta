@@ -1,0 +1,13 @@
+Colocar um agente de IA em produção na Azure é fácil. Explicar para a auditoria o que ele acessa é outra conversa.
+
+Dois controles do carrossel mudam essa conversa.
+
+O segundo: o agente consulta os dados com a identidade de quem perguntou. Ele não vira um atalho para ver o que a pessoa não podia ver.
+
+O quinto: um AI Gateway na frente dos modelos e das ferramentas. É ali que você limita tokens por projeto e descobre quem está consumindo o quê.
+
+Os sete são configuração da plataforma, e nenhum depende de código do agente.
+
+Salve para a próxima revisão de arquitetura e mande para quem aprova o deploy no seu time.
+
+#AgentesDeIA #MicrosoftFoundry #GovernancaDeIA #AzureAI #SegurancaDaInformacao

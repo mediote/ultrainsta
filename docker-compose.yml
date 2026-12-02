@@ -1,0 +1,124 @@
+# Painel do Instagram: receptor público, API local do painel, interface web e túnel.
+#
+#   docker compose up -d --build        sobe tudo
+#   docker compose logs -f receiver     acompanha os webhooks
+#   docker compose run --rm admin insta status
+#   docker compose logs -f worker       acompanha os agentes
+#
+# Só o receptor fica acessível pela internet (pelo túnel). O painel e a API dele
+# são publicados apenas em 127.0.0.1 ou nem são publicados.
+
+x-app: &app
+  build: .
+  image: ui-insta-agent
+  env_file: .env
+  restart: unless-stopped
+  volumes:
+    - ./posts:/app/posts
+
+# O Langfuse roda no host (LANGFUSE_BASE_URL do .env aponta para localhost). De dentro de um contêiner,
+# "localhost" é o próprio contêiner, então os serviços falam com host.docker.internal; os links que o
+# painel mostra continuam usando a URL do .env, que é a que o seu navegador abre.
+x-langfuse-env: &langfuse-env
+  LANGFUSE_BASE_URL: ${LANGFUSE_DOCKER_URL:-http://host.docker.internal:3001}
+  LANGFUSE_PUBLIC_URL: ${LANGFUSE_BASE_URL:-http://localhost:3001}
+
+# A senha do banco vem de POSTGRES_PASSWORD no .env. O banco não é publicado fora da rede do Compose.
+x-database-url: &database-url postgresql://insta:${POSTGRES_PASSWORD:?defina POSTGRES_PASSWORD no .env}@db:5432/insta
+
+services:
+  db:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: insta
+      POSTGRES_DB: insta
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?defina POSTGRES_PASSWORD no .env}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U insta -d insta"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  receiver:
+    <<: *app
+    environment:
+      DATABASE_URL: *database-url
+    depends_on:
+      db:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:3790:3790"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:3790/health', timeout=3)"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+
+  admin:
+    <<: *app
+    command: ["uvicorn", "insta_agent.admin:admin_app", "--host", "0.0.0.0", "--port", "3791", "--no-access-log"]
+    environment:
+      DATABASE_URL: *database-url
+      INSTA_RECEIVER_URL: http://receiver:3790
+      INSTA_ADMIN_HOSTS: admin,127.0.0.1,localhost
+      <<: *langfuse-env
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - ./posts:/app/posts
+      # Skills instaladas na máquina, só leitura. As duas pastas são necessárias
+      # porque ~/.claude/skills aponta para ~/.agents/skills por links relativos.
+      - ${HOME}/.claude/skills:/home/app/.claude/skills:ro
+      - ${HOME}/.agents/skills:/home/app/.agents/skills:ro
+    expose:
+      - "3791"   # sem "ports": a API do painel não é publicada nem em 127.0.0.1
+    depends_on:
+      db:
+        condition: service_healthy
+      receiver:
+        condition: service_started
+
+  worker:
+    <<: *app
+    # Roda os agentes: observa a fila, chama a IA e envia as respostas.
+    command: ["python", "-m", "insta_agent.worker"]
+    environment:
+      DATABASE_URL: *database-url
+      <<: *langfuse-env
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - ./posts:/app/posts
+      - ${HOME}/.claude/skills:/home/app/.claude/skills:ro
+      - ${HOME}/.agents/skills:/home/app/.agents/skills:ro
+    depends_on:
+      db:
+        condition: service_healthy
+
+  web:
+    build:
+      context: ./web
+      args:
+        INSTA_ADMIN_API: http://admin:3791
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:3000:3000"
+    depends_on:
+      - admin
+
+  tunnel:
+    image: ngrok/ngrok:3
+    restart: unless-stopped
+    # Usa o authtoken já salvo no ngrok desta máquina, montado só para leitura.
+    command: ["http", "receiver:3790", "--url", "https://${NGROK_DOMAIN:-capriciously-lawless-shae.ngrok-free.dev}", "--config", "/etc/ngrok.yml", "--log", "stdout", "--log-level", "warn"]
+    volumes:
+      - "${HOME}/Library/Application Support/ngrok/ngrok.yml:/etc/ngrok.yml:ro"
+    depends_on:
+      receiver:
+        condition: service_healthy
+
+volumes:
+  pgdata:

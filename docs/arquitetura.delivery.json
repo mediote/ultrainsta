@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "receiptId": "9d76f9f3-aa44-4ecb-be6e-c64d8ee15017",
+  "status": "current",
+  "command": "deliver",
+  "type": "architecture",
+  "input": "/Users/andremediote/Documents/workspace/ultraintelligence/ui-insta-agent/.archify/architecture-ui-insta-agent-20261202-103500/candidate.json",
+  "output": "/Users/andremediote/Documents/workspace/ultraintelligence/ui-insta-agent/docs/arquitetura.html",
+  "specification": {
+    "sha256": "29ab0126a05f0e489c1dc5ccc4de3079830954b339350370e9b5188da3b5136f",
+    "bytes": 3942
+  },
+  "artifact": {
+    "sha256": "e08511ba19eee1cd5661611ce4284fa8f00e14ef5ba6dbbc78799f241503e8a8",
+    "bytes": 853534
+  }
+}

@@ -1,0 +1,711 @@
+"""API do painel local. Roda em 127.0.0.1:3791, FORA do túnel público.
+
+Estas rotas publicam posts e enviam mensagens pela conta, então nunca podem
+ficar no app do receptor (insta_agent.main), que o ngrok expõe na internet.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import time
+from datetime import datetime
+from zoneinfo import ZoneInfo
+from collections.abc import AsyncIterable
+from html import unescape
+from typing import Annotated, Literal
+
+import httpx
+from fastapi import Depends, FastAPI, HTTPException, Query
+from fastapi.responses import FileResponse
+from fastapi.sse import EventSourceResponse, ServerSentEvent
+from pydantic import BaseModel, Field
+from starlette.concurrency import run_in_threadpool
+from starlette.middleware.trustedhost import TrustedHostMiddleware
+
+from . import agents, ai, graph, posts, slides, store, tracing
+from .config import get_settings
+
+admin_app = FastAPI(title="ui-insta-agent admin", docs_url=None, redoc_url=None, openapi_url=None)
+# Bloqueia DNS rebinding: só atende quando o navegador pediu localhost.
+# No Docker Compose o Next chama este serviço pelo nome ("admin"), definido em INSTA_ADMIN_HOSTS.
+admin_app.add_middleware(TrustedHostMiddleware, allowed_hosts=[*get_settings().admin_hosts, "testserver"])
+
+MAX_COMMENT_REPLY = 2200
+MAX_DM = 1000
+
+
+# ── modelos ────────────────────────────────────────────────────────────────
+
+
+class Check(BaseModel):
+    ok: bool
+    detail: str = ""
+
+
+class Status(BaseModel):
+    receiver: Check
+    tunnel: Check
+    token: Check
+    webhook: Check
+    ai: Check
+    account: str = ""
+    followers: int | None = None
+    public_base: str
+    pending: int
+    quota_used: int | None = None
+    quota_total: int | None = None
+    credentials: dict[str, bool]
+
+
+class EventOut(BaseModel):
+    id: int
+    kind: str
+    status: str
+    username: str
+    sender_id: str
+    text: str
+    media_id: str
+    parent_id: str
+    received_at: int
+    reply_text: str | None = None
+    replied_at: int | None = None
+    agent_state: str | None = None  # replied | draft | escalated | skipped | error | none | stale
+    draft_text: str | None = None
+    needs_human: bool = False
+    agent_reason: str | None = None
+
+
+class EventDetail(EventOut):
+    raw: dict
+
+
+class ReplyIn(BaseModel):
+    text: str = Field(min_length=1, max_length=MAX_COMMENT_REPLY)
+
+
+class ReplyOut(BaseModel):
+    event: EventOut
+    reply_id: str
+
+
+class Published(BaseModel):
+    media_id: str = ""
+    permalink: str = ""
+    published_at: str = ""
+
+
+class PostOut(BaseModel):
+    name: str
+    slides: list[str]
+    caption: str
+    published: Published | None = None
+    content: slides.PostContent | None = None
+    fact_check: list[str] = []
+
+
+class GenerateIn(BaseModel):
+    topic: str = Field(min_length=8, max_length=1500)
+    points: int = Field(default=5, ge=2, le=8)
+    model: str = ai.DEFAULT_MODEL
+    skills: list[str] = []
+    instruction: str = Field(default="", max_length=500)
+
+
+class DeleteIn(BaseModel):
+    confirm: str
+
+
+class CaptionIn(BaseModel):
+    text: str = Field(max_length=posts.MAX_CAPTION)
+
+
+class PublishIn(BaseModel):
+    confirm: str
+
+
+class MediaOut(BaseModel):
+    id: str
+    caption: str = ""
+    media_type: str = ""
+    permalink: str = ""
+    timestamp: str = ""
+    image_url: str = ""
+    likes: int = 0
+    comments: int = 0
+    insights: dict[str, int] = {}
+
+
+class SkillOut(BaseModel):
+    id: str
+    name: str
+    description: str
+
+
+class ModelOut(BaseModel):
+    id: str
+    label: str
+    hint: str
+
+
+class AIOptions(BaseModel):
+    models: list[ModelOut]
+    skills: list[SkillOut]
+    default_model: str
+    default_skills: list[str]
+    auth: Check
+
+
+class DraftIn(BaseModel):
+    kind: Literal["reply_comment", "reply_dm", "caption"]
+    event_id: int | None = None
+    post: str | None = None
+    model: str = ai.DEFAULT_MODEL
+    skills: list[str] = []
+    instruction: str = Field(default="", max_length=500)
+
+
+Channel = Literal["message", "comment"]
+
+
+class AgentIn(BaseModel):
+    name: str = Field(min_length=2, max_length=60)
+    enabled: bool = False
+    mode: Literal["auto", "draft"] = "draft"
+    channels: list[Channel] = Field(default=["message"], min_length=1)
+    model: str = ai.DEFAULT_MODEL
+    instructions: str = Field(default="", max_length=6000)
+    skills: list[str] = Field(default=[], max_length=ai.MAX_SKILLS)
+    disclosure: str = Field(default="", max_length=200)
+    max_per_user_hour: int = Field(default=5, ge=1, le=60)
+    max_per_day: int = Field(default=100, ge=1, le=2000)
+
+
+class AgentOut(AgentIn):
+    id: int
+    created_at: int
+    updated_at: int
+
+
+class AgentTestIn(BaseModel):
+    text: str = Field(min_length=1, max_length=2000)
+    kind: Channel = "message"
+    username: str = Field(default="pessoa_de_teste", max_length=60)
+
+
+class RunStep(BaseModel):
+    node: str
+    detail: str
+    ms: int = 0
+
+
+class RunOut(BaseModel):
+    id: int
+    agent_id: int | None = None
+    agent_name: str
+    event_id: int | None = None
+    username: str = ""
+    sender_id: str = ""
+    kind: str = ""
+    message: str = ""
+    dry_run: bool = False
+    outcome: str
+    reason: str = ""
+    intent: str = ""
+    reply_text: str = ""
+    steps: list[RunStep] = []
+    trace_url: str = ""
+    model: str = ""
+    cost_usd: float = 0
+    duration_ms: int = 0
+    created_at: int
+
+
+class AgentsState(BaseModel):
+    paused: bool
+    worker: Check
+    langfuse: Check
+    ai: Check
+    langfuse_url: str = ""
+
+
+class PauseIn(BaseModel):
+    paused: bool
+
+
+# ── utilidades ─────────────────────────────────────────────────────────────
+
+
+def _event_out(row, username: str | None = None) -> EventOut:
+    return EventOut(
+        id=row["id"],
+        kind=row["kind"],
+        status=row["status"],
+        username=username if username is not None else (row["username"] or ""),
+        sender_id=row["sender_id"] or "",
+        text=row["text"] or "",
+        media_id=row["media_id"] or "",
+        parent_id=row["parent_id"] or "",
+        received_at=row["received_at"],
+        reply_text=row["reply_text"],
+        replied_at=row["replied_at"],
+        agent_state=row["agent_state"],
+        draft_text=row["draft_text"],
+        needs_human=bool(row["needs_human"]),
+        agent_reason=row["agent_reason"],
+    )
+
+
+def _username(row) -> str:
+    """Nome de quem escreveu. DMs só trazem o id, então consultamos a Meta uma vez e guardamos."""
+    if row["username"]:
+        return row["username"]
+    sender = row["sender_id"]
+    if not sender or not sender.isdigit():
+        return ""
+    db = get_settings().db_path
+    cached = store.cached_username(db, sender)
+    if cached is not None:
+        return cached
+    name = graph.username_for(sender)
+    if name:
+        store.cache_username(db, sender, name)
+    return name
+
+
+def _get_event(event_id: int):
+    row = store.get_event(get_settings().db_path, event_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail="evento não existe")
+    return row
+
+
+def _post_out(post: posts.Post) -> PostOut:
+    return PostOut(
+        name=post.name,
+        slides=post.slides,
+        caption=post.caption,
+        published=Published(**post.published) if post.published else None,
+        content=_valid_content(post.content),
+        fact_check=list(post.fact_check),
+    )
+
+
+def _valid_content(raw: dict | None) -> slides.PostContent | None:
+    if raw is None:
+        return None
+    try:
+        return slides.PostContent.model_validate(raw)
+    except ValueError:
+        return None  # post.json editado à mão e fora do formato: o painel só não mostra o editor
+
+
+def _get_post(name: str) -> posts.Post:
+    try:
+        return posts.get_post(name)
+    except posts.PostError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from None
+
+
+def _graph_error(exc: graph.GraphError) -> HTTPException:
+    return HTTPException(status_code=502, detail=str(exc))
+
+
+def _probe(url: str, timeout: float) -> Check:
+    try:
+        response = httpx.get(url, timeout=timeout)
+    except httpx.HTTPError as exc:
+        return Check(ok=False, detail=f"sem resposta ({type(exc).__name__})")
+    return Check(ok=response.status_code == 200, detail=f"HTTP {response.status_code}")
+
+
+# ── status ─────────────────────────────────────────────────────────────────
+
+
+@admin_app.get("/api/status")
+def status() -> Status:
+    s = get_settings()
+    result = Status(
+        receiver=_probe(f"{s.receiver_url}/health", 3),
+        tunnel=_probe(f"{s.public_base}/health", 8),
+        token=Check(ok=False),
+        webhook=Check(ok=False),
+        ai=Check(ok=False),
+        public_base=s.public_base,
+        pending=store.count_events(s.db_path, "pending"),
+        credentials={
+            "INSTAGRAM_ACCESS_TOKEN": bool(s.access_token),
+            "INSTAGRAM_APP_SECRET": bool(s.app_secret),
+            "INSTAGRAM_VERIFY_TOKEN": bool(s.verify_token),
+        },
+    )
+    try:
+        account = graph.account()
+        result.token = Check(ok=True, detail="válido")
+        result.account = account.get("username", "")
+        result.followers = account.get("followers_count")
+    except graph.GraphError as exc:
+        result.token = Check(ok=False, detail=str(exc))
+    try:
+        fields = sorted({f for sub in graph.subscriptions() for f in sub.get("subscribed_fields", [])})
+        result.webhook = Check(ok=bool(fields), detail=", ".join(fields) or "nenhum campo assinado")
+    except graph.GraphError as exc:
+        result.webhook = Check(ok=False, detail=str(exc))
+    try:
+        limit = graph.publishing_limit()
+        result.quota_used, result.quota_total = limit["used"], limit["total"]
+    except graph.GraphError:
+        pass
+    auth = ai.auth_status()
+    result.ai = Check(ok=bool(auth["logged_in"]), detail=str(auth["detail"]))
+    return result
+
+
+# ── caixa de entrada ───────────────────────────────────────────────────────
+
+
+@admin_app.get("/api/events")
+def list_events(
+    status: Annotated[Literal["pending", "done", "all"], Query()] = "pending",
+    limit: Annotated[int, Query(ge=1, le=200)] = 100,
+) -> list[EventOut]:
+    rows = store.list_events(get_settings().db_path, None if status == "all" else status, limit)
+    if status == "pending":
+        rows = list(reversed(rows))  # mais recentes primeiro
+    return [_event_out(row, _username(row)) for row in rows]
+
+
+@admin_app.get("/api/events/{event_id}")
+def get_event(event_id: int) -> EventDetail:
+    row = _get_event(event_id)
+    base = _event_out(row, _username(row))
+    return EventDetail(**base.model_dump(), raw=json.loads(row["raw"]))
+
+
+@admin_app.post("/api/events/{event_id}/reply")
+def reply_event(event_id: int, body: ReplyIn) -> ReplyOut:
+    """Envia a resposta DE VERDADE. O painel só chama depois da confirmação do usuário."""
+    row = _get_event(event_id)
+    text = body.text.strip()
+    if not text:
+        raise HTTPException(status_code=422, detail="resposta vazia")
+    if row["reply_id"]:
+        raise HTTPException(status_code=409, detail="este evento já foi respondido pelo painel")
+    try:
+        if row["kind"] == "comment":
+            reply_id = graph.reply_to_comment(row["event_key"].removeprefix("comment:"), text)
+        elif row["kind"] == "message":
+            if len(text) > MAX_DM:
+                raise HTTPException(status_code=422, detail=f"mensagem com {len(text)} caracteres; o limite é {MAX_DM}")
+            reply_id = graph.send_dm(row["sender_id"], text)
+        else:
+            raise HTTPException(status_code=422, detail=f"não sei responder eventos do tipo {row['kind']}")
+    except graph.GraphError as exc:
+        raise _graph_error(exc) from None
+    db = get_settings().db_path
+    store.record_reply(db, event_id, text, reply_id)
+    return ReplyOut(event=_event_out(_get_event(event_id)), reply_id=reply_id)
+
+
+@admin_app.post("/api/events/{event_id}/done")
+def mark_done(event_id: int) -> EventOut:
+    _get_event(event_id)
+    store.set_status(get_settings().db_path, event_id, "done")
+    return _event_out(_get_event(event_id))
+
+
+@admin_app.post("/api/events/{event_id}/reopen")
+def reopen(event_id: int) -> EventOut:
+    _get_event(event_id)
+    store.set_status(get_settings().db_path, event_id, "pending")
+    return _event_out(_get_event(event_id))
+
+
+# ── posts locais ───────────────────────────────────────────────────────────
+
+
+@admin_app.get("/api/posts")
+def list_posts() -> list[PostOut]:
+    return [_post_out(post) for post in posts.list_posts()]
+
+
+@admin_app.post("/api/posts/generate")
+async def generate_post(body: GenerateIn) -> PostOut:
+    """Cria um RASCUNHO com texto da IA e gera as imagens. Não publica nada."""
+    try:
+        generated = await ai.generate_post(body.topic, body.points, body.model, body.skills, body.instruction)
+    except ai.AIError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from None
+    today = datetime.now(ZoneInfo(get_settings().timezone)).strftime("%Y-%m-%d")
+
+    def build() -> str:
+        name = posts.new_name(generated.content.tag, today)
+        path = posts.write_content(name, generated.content.model_dump(), generated.fact_check, create=True)
+        (path / "caption.txt").write_text(generated.caption.strip() + "\n", encoding="utf-8")
+        try:
+            slides.render(path, generated.content)
+        except slides.SlideError:
+            pass  # o texto fica salvo; o painel oferece "gerar imagens de novo"
+        return name
+
+    name = await run_in_threadpool(build)
+    return _post_out(posts.get_post(name))
+
+
+@admin_app.put("/api/posts/{name}/content")
+def save_content(name: str, body: slides.PostContent) -> PostOut:
+    """Salva o texto dos slides de um rascunho e gera as imagens de novo."""
+    _get_post(name)
+    try:
+        path = posts.write_content(name, body.model_dump())
+        slides.render(path, body)
+    except posts.PostError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from None
+    except slides.SlideError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from None
+    return _post_out(posts.get_post(name))
+
+
+@admin_app.post("/api/posts/{name}/delete")
+def delete_post(name: str, body: DeleteIn) -> dict[str, bool]:
+    """Apaga um rascunho. Exige o nome no corpo; posts publicados não são apagados."""
+    _get_post(name)
+    if body.confirm != name:
+        raise HTTPException(status_code=422, detail="confirmação não confere com o nome do post")
+    try:
+        posts.delete_draft(name)
+    except posts.PostError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from None
+    return {"deleted": True}
+
+
+@admin_app.get("/api/posts/{name}")
+def get_post(name: str) -> PostOut:
+    return _post_out(_get_post(name))
+
+
+@admin_app.get("/api/posts/{name}/slides/{filename}")
+def get_slide(name: str, filename: str) -> FileResponse:
+    try:
+        return FileResponse(posts.slide_path(name, filename), media_type="image/jpeg")
+    except posts.PostError:
+        raise HTTPException(status_code=404, detail="imagem não existe") from None
+
+
+@admin_app.put("/api/posts/{name}/caption")
+def save_caption(name: str, body: CaptionIn) -> PostOut:
+    _get_post(name)
+    try:
+        return _post_out(posts.save_caption(name, body.text))
+    except posts.PostError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from None
+
+
+@admin_app.post("/api/posts/{name}/publish")
+def publish_post(name: str, body: PublishIn) -> PostOut:
+    """Publica DE VERDADE. Exige o nome do post no corpo como confirmação."""
+    post = _get_post(name)
+    if body.confirm != name:
+        raise HTTPException(status_code=422, detail="confirmação não confere com o nome do post")
+    if post.published:
+        raise HTTPException(status_code=409, detail="este post já foi publicado")
+    try:
+        result = graph.publish_carousel(post.path)
+    except graph.GraphError as exc:
+        raise _graph_error(exc) from None
+    return _post_out(posts.mark_published(name, result["media_id"], result["permalink"]))
+
+
+# ── publicados e métricas ──────────────────────────────────────────────────
+
+
+@admin_app.get("/api/media")
+def list_media(limit: Annotated[int, Query(ge=1, le=30)] = 12) -> list[MediaOut]:
+    try:
+        items = graph.list_media(limit)
+    except graph.GraphError as exc:
+        raise _graph_error(exc) from None
+    return [
+        MediaOut(
+            id=item["id"],
+            caption=item.get("caption", ""),
+            media_type=item.get("media_type", ""),
+            permalink=item.get("permalink", ""),
+            timestamp=item.get("timestamp", ""),
+            image_url=item.get("thumbnail_url") or item.get("media_url") or "",
+            likes=item.get("like_count", 0),
+            comments=item.get("comments_count", 0),
+            insights=graph.media_insights(item["id"]),
+        )
+        for item in items
+    ]
+
+
+# ── IA ─────────────────────────────────────────────────────────────────────
+
+
+@admin_app.get("/api/ai/options")
+def ai_options() -> AIOptions:
+    skills = ai.list_skills()
+    installed = {skill.id for skill in skills}
+    auth = ai.auth_status()
+    return AIOptions(
+        models=[ModelOut(**model) for model in ai.MODELS],
+        skills=[SkillOut(id=s.id, name=s.name, description=s.description) for s in skills],
+        default_model=get_settings().ai_model,
+        default_skills=[s for s in ai.DEFAULT_SKILLS if s in installed],
+        auth=Check(ok=bool(auth["logged_in"]), detail=str(auth["detail"])),
+    )
+
+
+def _slide_texts(post: posts.Post) -> str:
+    """Texto dos slides, lido dos HTML que o build.py deixa ao lado das imagens."""
+    texts = []
+    for index, slide in enumerate(post.slides, start=1):
+        html_path = post.path / "slides" / slide.replace(".jpg", ".html")
+        if not html_path.is_file():
+            continue
+        html = re.sub(r"<style.*?</style>", " ", html_path.read_text(encoding="utf-8"), flags=re.S)
+        main = re.search(r"<main>(.*?)</main>", html, flags=re.S)
+        text = unescape(re.sub(r"<[^>]+>", " ", main.group(1) if main else html))
+        texts.append(f"Slide {index}: {' '.join(text.split())}")
+    return "\n".join(texts)
+
+
+def _draft_context(body: DraftIn) -> dict[str, str]:
+    if body.kind == "caption":
+        if not body.post:
+            raise HTTPException(status_code=422, detail="informe o post")
+        post = _get_post(body.post)
+        return {"slides": _slide_texts(post), "legenda_atual": post.caption}
+    if body.event_id is None:
+        raise HTTPException(status_code=422, detail="informe o evento")
+    row = _get_event(body.event_id)
+    expected = "comment" if body.kind == "reply_comment" else "message"
+    if row["kind"] != expected:
+        raise HTTPException(status_code=422, detail="tipo de rascunho não combina com o evento")
+    context = {"autor": row["username"] or "", "texto": row["text"] or ""}
+    if row["kind"] == "comment" and row["media_id"]:
+        try:
+            context["legenda_do_post"] = graph.call("GET", row["media_id"], fields="caption", timeout=20).get("caption", "")
+        except graph.GraphError:
+            pass
+    return context
+
+
+def _draft_request(body: DraftIn) -> tuple[DraftIn, dict[str, str]]:
+    """Valida e monta o contexto ANTES de o streaming começar, para os erros saírem como HTTP."""
+    return body, _draft_context(body)
+
+
+@admin_app.post("/api/ai/draft", response_class=EventSourceResponse)
+async def ai_draft(
+    request: Annotated[tuple[DraftIn, dict[str, str]], Depends(_draft_request)],
+) -> AsyncIterable[ServerSentEvent]:
+    """Rascunho em streaming. Só devolve texto: quem envia é o usuário, em outra rota."""
+    body, context = request
+    try:
+        async for chunk in ai.draft(body.kind, context, body.model, body.skills, body.instruction):
+            yield ServerSentEvent(data={"text": chunk}, event="delta")
+        yield ServerSentEvent(data={}, event="done")
+    except ai.AIError as exc:
+        yield ServerSentEvent(data={"message": str(exc)}, event="error")
+
+
+# ── agentes ─────────────────────────────────────────────────────────────────
+
+
+def _check_agent(body: AgentIn) -> dict:
+    if body.model not in {m["id"] for m in ai.MODELS}:
+        raise HTTPException(status_code=422, detail=f"modelo desconhecido: {body.model}")
+    installed = {skill.id for skill in ai.list_skills()}
+    missing = [skill for skill in body.skills if skill not in installed]
+    if missing:
+        raise HTTPException(status_code=422, detail=f"skill não instalada: {', '.join(missing)}")
+    if body.enabled and not body.instructions.strip():
+        raise HTTPException(status_code=422, detail="escreva as instruções do agente antes de ativá-lo")
+    return body.model_dump()
+
+
+def _get_agent(agent_id: int) -> dict:
+    agent = store.get_agent(get_settings().db_path, agent_id)
+    if agent is None:
+        raise HTTPException(status_code=404, detail="agente não existe")
+    return agent
+
+
+@admin_app.get("/api/agents/state")
+def agents_state() -> AgentsState:
+    s = get_settings()
+    beat = int(store.get_setting(s.db_path, "worker_heartbeat", "0") or 0)
+    age = int(time.time()) - beat
+    worker = Check(ok=beat > 0 and age < 30, detail=f"último sinal há {age} s" if beat else "nunca rodou: suba o serviço worker")
+    langfuse_ok, langfuse_detail = tracing.check()
+    # A credencial que importa é a do worker (é ele quem roda os agentes); sem worker, vale a deste processo.
+    seen = store.get_setting(s.db_path, "worker_ai")
+    if worker.ok and "|" in seen:
+        flag, detail = seen.split("|", 1)
+        ai_check = Check(ok=flag == "1", detail=detail)
+    else:
+        auth = ai.auth_status()
+        ai_check = Check(ok=bool(auth["logged_in"]), detail=str(auth["detail"]))
+    return AgentsState(
+        paused=store.get_setting(s.db_path, agents.PAUSED_KEY) == "1",
+        worker=worker,
+        langfuse=Check(ok=langfuse_ok, detail=langfuse_detail),
+        ai=ai_check,
+        langfuse_url=s.langfuse_public_url if langfuse_ok else "",
+    )
+
+
+@admin_app.post("/api/agents/pause")
+def pause_agents(body: PauseIn) -> AgentsState:
+    """Interruptor geral: com pausa, nenhum agente responde nem rascunha."""
+    store.set_setting(get_settings().db_path, agents.PAUSED_KEY, "1" if body.paused else "0")
+    return agents_state()
+
+
+@admin_app.get("/api/agents")
+def list_agents() -> list[AgentOut]:
+    return [AgentOut(**agent) for agent in store.list_agents(get_settings().db_path)]
+
+
+@admin_app.post("/api/agents")
+def create_agent(body: AgentIn) -> AgentOut:
+    return AgentOut(**store.create_agent(get_settings().db_path, _check_agent(body)))
+
+
+@admin_app.put("/api/agents/{agent_id}")
+def update_agent(agent_id: int, body: AgentIn) -> AgentOut:
+    _get_agent(agent_id)
+    return AgentOut(**store.update_agent(get_settings().db_path, agent_id, _check_agent(body)))
+
+
+@admin_app.post("/api/agents/{agent_id}/delete")
+def delete_agent(agent_id: int) -> dict[str, bool]:
+    _get_agent(agent_id)
+    return {"deleted": store.delete_agent(get_settings().db_path, agent_id)}
+
+
+@admin_app.post("/api/agents/{agent_id}/test")
+async def test_agent(agent_id: int, body: AgentTestIn) -> RunOut:
+    """Roda o agente numa mensagem de exemplo. Nunca envia nada ao Instagram."""
+    agent = _get_agent(agent_id)
+    event = {
+        "id": None,
+        "kind": body.kind,
+        "text": body.text,
+        "username": body.username,
+        "sender_id": f"teste-{body.username}",
+        "received_at": int(time.time()),
+        "event_key": "",
+    }
+    return RunOut(**await agents.run(agent, event, dry_run=True))
+
+
+@admin_app.get("/api/runs")
+def list_runs(
+    limit: Annotated[int, Query(ge=1, le=200)] = 50,
+    agent_id: Annotated[int | None, Query()] = None,
+) -> list[RunOut]:
+    return [RunOut(**run) for run in store.list_runs(get_settings().db_path, limit, agent_id)]

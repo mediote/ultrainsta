@@ -1,0 +1,117 @@
+@import "tailwindcss";
+
+/* Painel de operação: claro por padrão (uso diurno, em mesa), escuro se o sistema pedir. */
+:root {
+  --bg: #f5f6f3;
+  --surface: #ffffff;
+  --panel: #ecefe9;
+  --line: #dde2da;
+  --line-strong: #c3cbc0;
+  --ink: #161a17;
+  --muted: #566058;
+  --accent: #0a7650;
+  --accent-hover: #086343;
+  --accent-ink: #ffffff;
+  --accent-soft: #e2f3ea;
+  --danger: #b3261e;
+  --danger-soft: #fbe9e7;
+  --warn: #8a5a00;
+  --warn-soft: #fbf0d6;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #0d100f;
+    --surface: #151918;
+    --panel: #101312;
+    --line: #262d2a;
+    --line-strong: #3a4440;
+    --ink: #e9edea;
+    --muted: #a0aaa4;
+    --accent: #3ddc97;
+    --accent-hover: #63e6ad;
+    --accent-ink: #06231a;
+    --accent-soft: #12301f;
+    --danger: #ff8f85;
+    --danger-soft: #3a1714;
+    --warn: #f0c060;
+    --warn-soft: #33270b;
+  }
+}
+
+@theme inline {
+  --color-bg: var(--bg);
+  --color-surface: var(--surface);
+  --color-panel: var(--panel);
+  --color-line: var(--line);
+  --color-line-strong: var(--line-strong);
+  --color-ink: var(--ink);
+  --color-muted: var(--muted);
+  --color-accent: var(--accent);
+  --color-accent-hover: var(--accent-hover);
+  --color-accent-ink: var(--accent-ink);
+  --color-accent-soft: var(--accent-soft);
+  --color-danger: var(--danger);
+  --color-danger-soft: var(--danger-soft);
+  --color-warn: var(--warn);
+  --color-warn-soft: var(--warn-soft);
+  --font-sans: var(--font-geist-sans), ui-sans-serif, system-ui, sans-serif;
+  --font-mono: var(--font-geist-mono), ui-monospace, monospace;
+}
+
+html {
+  color-scheme: light dark;
+}
+
+body {
+  background: var(--bg);
+  color: var(--ink);
+  font-family: var(--font-sans);
+  font-size: 0.9375rem;
+  line-height: 1.5;
+  caret-color: var(--accent);
+}
+
+::selection {
+  background: var(--accent);
+  color: var(--accent-ink);
+}
+
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
+a {
+  text-underline-offset: 3px;
+}
+
+.tnum {
+  font-variant-numeric: tabular-nums;
+}
+
+* {
+  scrollbar-color: var(--line-strong) transparent;
+  scrollbar-width: thin;
+}
+
+@keyframes skeleton {
+  50% {
+    opacity: 0.45;
+  }
+}
+.skeleton {
+  background: var(--line);
+  border-radius: 6px;
+  animation: skeleton 1.4s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .skeleton {
+    animation: none;
+  }
+  * {
+    transition-duration: 0.01ms !important;
+  }
+}

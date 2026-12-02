@@ -1,0 +1,54 @@
+{
+  "schemaVersion": 1,
+  "ok": true,
+  "command": "finalize",
+  "status": "pass",
+  "type": "architecture",
+  "quality": "showcase",
+  "specification": {
+    "path": "/Users/andremediote/Documents/workspace/ultraintelligence/ui-insta-agent/.archify/architecture-ui-insta-agent-20261202-103500/candidate.json",
+    "sha256": "29ab0126a05f0e489c1dc5ccc4de3079830954b339350370e9b5188da3b5136f",
+    "bytes": 3942
+  },
+  "artifact": {
+    "path": "/Users/andremediote/Documents/workspace/ultraintelligence/ui-insta-agent/docs/arquitetura.html",
+    "sha256": "e08511ba19eee1cd5661611ce4284fa8f00e14ef5ba6dbbc78799f241503e8a8",
+    "bytes": 853534
+  },
+  "gates": {
+    "validate": "pass",
+    "deliver": "pass",
+    "check": "pass",
+    "browser-check": "pass"
+  },
+  "diagnostics": [],
+  "diagnosticSummary": {
+    "total": 0,
+    "shown": 0,
+    "truncated": false
+  },
+  "evidence": {
+    "receipt": "/Users/andremediote/Documents/workspace/ultraintelligence/ui-insta-agent/docs/arquitetura.finalize.json",
+    "summaryReceipt": "/Users/andremediote/Documents/workspace/ultraintelligence/ui-insta-agent/docs/arquitetura.finalize-summary.json",
+    "browserCheckReceipt": "/Users/andremediote/Documents/workspace/ultraintelligence/ui-insta-agent/docs/arquitetura.browser-check.json"
+  },
+  "update": {
+    "status": "update_available",
+    "installedVersion": "3.2.0",
+    "availableVersion": "3.3.4",
+    "releaseNotes": "https://github.com/tt-a1i/archify/releases/tag/v3.3.4",
+    "severity": "normal",
+    "summary": "Defaults Explainer to lightweight offer mode with opt-in proactive and opt-out on-demand, and links contributor card replies to archify.si.",
+    "checkedAt": "2026-12-02T13:35:23.143Z",
+    "source": "network",
+    "noticeRequired": true,
+    "noticeText": "Archify update: 3.2.0 → 3.3.4. A newer release is available. Release notes: https://github.com/tt-a1i/archify/releases/tag/v3.3.4. Would you like me to update Archify?",
+    "eventKey": "archify@sha256:5fe3dc8ea44ba520fb85bdd7ab7f0ceff6ee8c8957eef91d6540dc947d8c5f99"
+  },
+  "visualReview": "not-requested",
+  "durationMs": 2442,
+  "browserCheck": {
+    "requested": true,
+    "ran": true
+  }
+}
