@@ -31,6 +31,13 @@ export function proxy(request: NextRequest) {
       return new NextResponse("origem não permitida", { status: 403 });
     }
   }
+  const path = request.nextUrl.pathname;
+  const open = path === "/login" || path === "/signup" || path.startsWith("/api/");
+  if (!open && !request.cookies.has("insta_session")) {
+    const login = new URL("/login", request.url);
+    if (path !== "/") login.searchParams.set("next", path);
+    return NextResponse.redirect(login);
+  }
   return NextResponse.next();
 }
 

@@ -128,6 +128,26 @@ export type DraftRequest = {
   instruction: string;
 };
 
+export type Role = "viewer" | "editor" | "admin" | "owner";
+
+export type Session = {
+  user: { id: number; email: string; name: string; is_platform_admin: boolean };
+  organization: { id: number; name: string };
+  role: Role;
+};
+
+export type SecretStatus = { key: string; label: string; set: boolean; hint: string; updated_at: number | null };
+
+export type OrgSettings = { organization: { id: number; name: string }; secrets: SecretStatus[]; ai: Check; encryption: Check };
+
+export type Member = { id: number; email: string; name: string; role: Role };
+
+export type Account = { id: number; ig_user_id: string; username: string; created_at: number | null };
+
+export type AuditEntry = { id: number; user_email: string; action: string; detail: string; created_at: number };
+
+export const ROLE_LABELS: Record<Role, string> = { viewer: "Leitor", editor: "Editor", admin: "Administrador", owner: "Dono" };
+
 export class ApiError extends Error {
   constructor(
     message: string,
@@ -158,6 +178,12 @@ export async function api<T>(path: string, init?: RequestInit): Promise<T> {
     });
   } catch {
     throw new ApiError("Sem conexão com o painel. Confira se os servidores locais estão no ar.", 0);
+  }
+  if (response.status === 401 && !path.startsWith("/api/auth/") && typeof window !== "undefined") {
+    // Sessão expirada ou ausente: volta para o login guardando onde a pessoa estava.
+    const here = window.location.pathname;
+    // eslint-disable-next-line @next/next/no-location-assign-relative-destination -- recarga completa: descarta o estado da sessão que expirou
+    if (here !== "/login" && here !== "/signup") window.location.assign(`/login?next=${encodeURIComponent(here)}`);
   }
   if (!response.ok) throw await errorFrom(response);
   return response.json() as Promise<T>;

@@ -76,6 +76,8 @@ INDEXES = [
     "CREATE INDEX IF NOT EXISTS audit_org_created_idx ON audit_log (org_id, created_at DESC)",
 ]
 
+APP_ROLE = "insta_app"  # papel sem privilégios que as conexões assumem no PostgreSQL
+
 _ready: set[str] = set()
 
 
@@ -142,6 +144,15 @@ def _migrate(db: _Database) -> None:
     for statement in INDEXES:
         db.execute(statement)
     if db.postgres:
+        # Superusuário e dono de tabela ignoram RLS. As conexões da aplicação assumem este papel sem
+        # privilégios logo depois de abrir (ver connect), e é para ele que as políticas valem.
+        db.execute(
+            f"DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '{APP_ROLE}') THEN "
+            f"CREATE ROLE {APP_ROLE} NOLOGIN NOSUPERUSER NOBYPASSRLS; END IF; END $$"
+        )
+        db.execute(f"GRANT USAGE ON SCHEMA public TO {APP_ROLE}")
+        db.execute(f"GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO {APP_ROLE}")
+        db.execute(f"GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO {APP_ROLE}")
         for table in ORG_TABLES:
             db.execute(f"ALTER TABLE {table} ENABLE ROW LEVEL SECURITY")
             db.execute(f"ALTER TABLE {table} FORCE ROW LEVEL SECURITY")
@@ -185,6 +196,7 @@ def connect(db_path: Path) -> Iterator[_Database]:
                 _migrate(db)
                 conn.commit()
                 _ready.add(url)
+            conn.execute(f"SET ROLE {APP_ROLE}")
             org = tenancy.maybe_org()
             conn.execute("SELECT set_config('app.org_id', %s, false)", (str(org) if org is not None else "",))
             yield db
@@ -617,3 +629,32 @@ def list_audit(db_path: Path, limit: int = 100) -> list[dict]:
     with connect(db_path) as db:
         rows = db.execute("SELECT * FROM audit_log WHERE org_id = ? ORDER BY id DESC LIMIT ?", (_org(), limit)).fetchall()
         return [dict(row) for row in rows]
+
+
+def check_isolation(db_path: Path) -> list[str]:
+    """Confere no banco real que uma organização não enxerga nem grava dados de outra. Devolve os problemas.
+
+    Não altera nada: a tentativa de gravação roda numa transação que é sempre desfeita.
+    """
+    if not get_settings().database_url:
+        return ["sem DATABASE_URL: o isolamento por linha só existe no PostgreSQL"]
+    problems: list[str] = []
+    outsider = 2_000_000_000  # id que nenhuma organização tem
+    with tenancy.org_scope(outsider):
+        with connect(db_path) as db:
+            role = db.execute("SELECT current_user AS name").fetchone()["name"]
+            flags = db.execute("SELECT rolsuper, rolbypassrls FROM pg_roles WHERE rolname = current_user").fetchone()
+            if flags["rolsuper"] or flags["rolbypassrls"]:
+                problems.append(f"as conexões rodam como {role}, que ignora RLS")
+            for table in ORG_TABLES:
+                visible = db.execute(f"SELECT COUNT(*) AS total FROM {table}").fetchone()["total"]
+                if visible:
+                    problems.append(f"{table}: {visible} linha(s) de outras organizações visíveis sem filtro")
+            first = db.execute("SELECT id FROM organizations ORDER BY id LIMIT 1").fetchone()
+            try:
+                with db._conn.transaction(force_rollback=True):
+                    db.execute("INSERT INTO org_settings (org_id, key, value) VALUES (?, 'teste-de-isolamento', 'x')", (first["id"],))
+                problems.append("org_settings: foi possível gravar em nome de outra organização")
+            except Exception:
+                pass  # recusado pela política, como deve ser
+    return problems

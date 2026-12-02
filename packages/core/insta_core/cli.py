@@ -7,6 +7,7 @@
     uv run insta done <id>        marca como tratado
     uv run insta forget <usuário> apaga todos os eventos de um usuário (pedido de exclusão)
     uv run insta migrate-sqlite [arquivo]  copia a fila de um SQLite antigo para o banco atual
+    uv run insta check-isolation  confere no PostgreSQL que uma organização não vê dados de outra
     uv run insta subscribe        assina comments,messages para a conta
     uv run insta subscriptions    confere a assinatura ativa
     uv run insta smoke [--base URL]   GET de verificação + POST assinado de exemplo
@@ -128,6 +129,16 @@ def cmd_migrate_sqlite(args) -> int:
         return 1
     copied, existing = store.copy_from_sqlite(source)
     print(f"{copied} evento(s) copiado(s), {existing} já existiam no banco atual")
+    return 0
+
+
+def cmd_check_isolation(_args) -> int:
+    problems = store.check_isolation(get_settings().db_path)
+    if problems:
+        for problem in problems:
+            print(f"FALHA: {problem}", file=sys.stderr)
+        return 1
+    print("isolamento ok: outra organização não lê nem grava dados alheios no banco")
     return 0
 
 
@@ -265,6 +276,7 @@ def main() -> None:
     p = sub.add_parser("migrate-sqlite")
     p.add_argument("file", nargs="?", help="arquivo SQLite de origem (padrão: data/events.db)")
     p.set_defaults(func=cmd_migrate_sqlite)
+    sub.add_parser("check-isolation").set_defaults(func=cmd_check_isolation)
     p = sub.add_parser("subscribe")
     p.add_argument("--fields", default=DEFAULT_FIELDS)
     p.set_defaults(func=cmd_subscribe)
