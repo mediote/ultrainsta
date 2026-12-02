@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { ErrorNote, PageHeader } from "@/components/ui";
 import { ApiError, post, type Account } from "@/lib/api";
@@ -24,25 +24,21 @@ function initialResult(): Result {
 /** Volta do login do Instagram: conclui a conexão com a sessão de quem está logado. */
 export default function ConnectPage() {
   const [result, setResult] = useState<Result>(initialResult);
+  // O React repete efeitos em desenvolvimento. O código é de uso único, então a troca só pode sair uma vez,
+  // e o resultado dela tem de chegar à tela mesmo que o primeiro efeito já tenha sido desfeito.
+  const started = useRef(false);
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     const code = params.get("code");
     const state = params.get("state");
-    if (!code || !state || params.get("error")) return;
+    if (!code || !state || params.get("error") || started.current) return;
+    started.current = true;
     // O código é de uso único: tira da barra de endereço antes de usar, para um F5 não repetir a troca.
     window.history.replaceState(null, "", "/settings/connect");
-    let cancelled = false;
     post<Account>("/api/settings/accounts/oauth", { code, state })
-      .then((account) => {
-        if (!cancelled) setResult({ kind: "done", account });
-      })
-      .catch((err) => {
-        if (!cancelled) setResult({ kind: "error", message: err instanceof ApiError ? err.message : "Não consegui concluir a conexão." });
-      });
-    return () => {
-      cancelled = true;
-    };
+      .then((account) => setResult({ kind: "done", account }))
+      .catch((err) => setResult({ kind: "error", message: err instanceof ApiError ? err.message : "Não consegui concluir a conexão." }));
   }, []);
 
   return (

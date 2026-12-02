@@ -1039,21 +1039,26 @@ class ConnectUrlOut(BaseModel):
 
 
 @admin_app.get("/api/settings/accounts/connect-url")
-def connect_url() -> ConnectUrlOut:
-    """URL do login do Instagram para conectar uma conta. O `state` fica preso a quem pediu."""
+def connect_url(request: Request) -> ConnectUrlOut:
+    """URL do login do Instagram para conectar uma conta. O `state` fica preso a quem pediu e vale uma vez."""
     ok, problem = oauth.configured()
     if not ok:
         raise HTTPException(status_code=409, detail=f"login do Instagram indisponível: {problem}")
-    return ConnectUrlOut(
-        url=oauth.authorize_url(tenancy.current_org(), tenancy.current_user()["id"]), redirect_uri=oauth.redirect_uri()
-    )
+    url, nonce = oauth.authorize_url(tenancy.current_org(), tenancy.current_user()["id"])
+    auth.set_oauth_nonce(request.cookies.get(SESSION_COOKIE), nonce)
+    return ConnectUrlOut(url=url, redirect_uri=oauth.redirect_uri())
 
 
 @admin_app.post("/api/settings/accounts/oauth")
-def complete_oauth(body: OAuthIn) -> AccountOut:
+def complete_oauth(body: OAuthIn, request: Request) -> AccountOut:
     """Conclui o login do Instagram: confere o `state`, troca o código e guarda o token de 60 dias."""
+    ok, problem = oauth.configured()
+    if not ok:
+        raise HTTPException(status_code=409, detail=f"login do Instagram indisponível: {problem}")
     try:
-        oauth.verify_state(body.state, tenancy.current_org(), tenancy.current_user()["id"])
+        nonce = oauth.verify_state(body.state, tenancy.current_org(), tenancy.current_user()["id"])
+        if not auth.consume_oauth_nonce(request.cookies.get(SESSION_COOKIE), nonce):
+            raise oauth.OAuthError("este pedido de conexão já foi usado; comece de novo em Administração", 403)
         token, expires_at = oauth.long_lived(oauth.exchange_code(body.code))
         ig_user_id, username = oauth.identify(token)
     except oauth.OAuthError as exc:
@@ -1062,17 +1067,34 @@ def complete_oauth(body: OAuthIn) -> AccountOut:
 
 
 def _save_connection(ig_user_id: str, username: str, token: str, expires_at: int | None) -> AccountOut:
-    """Conta nova entra; conta já desta organização tem o token trocado; conta de outra organização é recusada."""
+    """Conta nova entra; conta desta organização (mesmo desconectada) volta com o mesmo id; de outra, é recusada."""
     s = get_settings()
-    existing = store.account_by_ig_id(s.db_path, ig_user_id)
+    existing = store.find_account(s.db_path, ig_user_id)
+    if existing is not None and existing["org_id"] != tenancy.current_org():
+        if existing["disconnected_at"] is None:
+            raise HTTPException(status_code=409, detail="esta conta do Instagram já está conectada a outra organização")
+        store.release_ig_id(s.db_path, existing["id"])  # a outra organização desconectou: começa do zero aqui
+        existing = None
     if existing is None:
         return _connect_account(ig_user_id, username, token, expires_at)
-    if existing["org_id"] != tenancy.current_org():
-        raise HTTPException(status_code=409, detail="esta conta do Instagram já está conectada a outra organização")
-    store.update_account_token(s.db_path, existing["id"], token, expires_at)
+    try:
+        store.update_account_token(s.db_path, existing["id"], token, expires_at)
+    except crypto.CryptoError as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from None
     store.set_account_username(s.db_path, existing["id"], username)
-    _audit("account.reconnect", f"@{username} ({ig_user_id})")
-    return AccountOut(id=existing["id"], ig_user_id=ig_user_id, username=username, token_expires_at=expires_at, webhooks=True)
+    webhooks = _subscribe(existing["id"])
+    _audit("account.reconnect", f"@{username} ({ig_user_id})" + ("" if webhooks else " — webhooks não assinados"))
+    return AccountOut(id=existing["id"], ig_user_id=ig_user_id, username=username, token_expires_at=expires_at, webhooks=webhooks)
+
+
+def _subscribe(account_id: int) -> bool:
+    """Assina os webhooks da conta. Sem isso a Meta não entrega nada; a conta fica conectada e o painel avisa."""
+    with tenancy.account_scope(tenancy.current_org(), account_id):
+        try:
+            graph.subscribe("comments,messages")
+            return True
+        except graph.GraphError:
+            return False
 
 
 def _connect_account(ig_user_id: str, username: str, token: str, expires_at: int | None) -> AccountOut:
@@ -1082,12 +1104,7 @@ def _connect_account(ig_user_id: str, username: str, token: str, expires_at: int
         account = store.add_account(s.db_path, ig_user_id, username, token, expires_at)
     except crypto.CryptoError as exc:
         raise HTTPException(status_code=500, detail=str(exc)) from None
-    webhooks = True
-    with tenancy.account_scope(tenancy.current_org(), account["id"]):
-        try:
-            graph.subscribe("comments,messages")
-        except graph.GraphError:
-            webhooks = False  # a conta fica conectada; o painel avisa que falta assinar
+    webhooks = _subscribe(account["id"])
     _audit("account.add", f"@{username} ({ig_user_id})" + ("" if webhooks else " — webhooks não assinados"))
     return AccountOut(**account, webhooks=webhooks)
 

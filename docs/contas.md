@@ -35,8 +35,9 @@ terceiros exige app publicado, verificação da empresa e App Review com acesso 
 ## Conectar por token
 
 **Conectar por token** aceita um token gerado no painel do app. É útil para a primeira conta ou quando o
-login ainda não está configurado. Tokens colados não têm validade conhecida pelo sistema e **não são
-renovados automaticamente**; reconecte a conta pelo login do Instagram para passar a renovar.
+login ainda não está configurado. O sistema não sabe quando um token colado vence; o worker tenta renová-lo
+na primeira oportunidade para descobrir, e a partir daí renova como os demais. A Meta só aceita renovar
+tokens com mais de 24 horas, então um token recém-colado é renovado no dia seguinte.
 
 ## O que acontece ao conectar
 
@@ -48,8 +49,8 @@ renovados automaticamente**; reconecte a conta pelo login do Instagram para pass
 
 ## Como o login é protegido
 
-- O `state` enviado ao Instagram é assinado, vale 10 minutos e fica preso à pessoa e à organização que
-  iniciaram a conexão.
+- O `state` enviado ao Instagram é assinado, vale 10 minutos, serve uma única vez e fica preso à pessoa e
+  à organização que iniciaram a conexão.
 - O retorno da Meta chega ao receptor público, que **não** troca o código: só repassa `code` e `state` ao
   painel. A troca acontece na API, com a sessão de quem está logado, que confere se o `state` é dela.
 - A chave secreta do app e os tokens nunca passam pelo navegador.
@@ -61,5 +62,6 @@ renovados automaticamente**; reconecte a conta pelo login do Instagram para pass
 
 ## Desconectar
 
-Remove a conta e o token. Os eventos, agentes e execuções daquela conta continuam no banco, mas deixam de
-aparecer. Reconectar a mesma conta na mesma organização os traz de volta.
+Apaga o token e tira a conta de uso; webhooks dela passam a ser descartados. Os eventos, agentes, execuções
+e posts daquela conta ficam guardados e **voltam se a mesma organização reconectar a conta**. Se outra
+organização conectar essa conta depois, ela começa do zero, sem herdar nada.

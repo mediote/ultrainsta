@@ -86,7 +86,10 @@ async def tick() -> int:
 REFRESH_EVERY_SECONDS = 3600
 REFRESH_WHEN_LESS_THAN = 15 * 86400  # tokens de 60 dias: renova quando faltam menos de 15
 
+RETRY_AFTER_FAILURE = 86400  # token novo demais, vencido ou revogado: tentar de hora em hora só enche o log
+
 _refreshed_at: dict[int, float] = {}  # organização -> última conferência
+_retry_after: dict[int, float] = {}  # conta -> quando tentar de novo depois de uma recusa
 
 
 async def refresh_tokens() -> int:
@@ -104,6 +107,8 @@ async def refresh_tokens() -> int:
                 logger.exception("falha ao listar tokens da organização %s", org_id)
                 continue
             for account in expiring:
+                if time.time() < _retry_after.get(account["id"], 0.0):
+                    continue
                 with tenancy.account_scope(org_id, account["id"]):
                     try:
                         current = store.active_account(db)
@@ -111,8 +116,11 @@ async def refresh_tokens() -> int:
                         store.update_account_token(db, account["id"], token, expires_at)
                         renewed += 1
                         logger.info("token da conta %s (org %s) renovado", account["id"], org_id)
-                    except Exception as exc:  # token vencido ou revogado: a pessoa precisa reconectar
-                        logger.warning("não renovei o token da conta %s (org %s): %s", account["id"], org_id, exc)
+                    except Exception as exc:  # token novo demais, vencido ou revogado
+                        _retry_after[account["id"]] = time.time() + RETRY_AFTER_FAILURE
+                        logger.warning(
+                            "não renovei o token da conta %s (org %s): %s; tento de novo em 24 h", account["id"], org_id, exc
+                        )
     return renewed
 
 

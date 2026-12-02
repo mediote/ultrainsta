@@ -174,7 +174,8 @@ def resolve_session(token: str | None) -> dict | None:
         accounts = [
             dict(account)
             for account in db.execute(
-                "SELECT id, ig_user_id, username FROM instagram_accounts WHERE org_id = ? ORDER BY id", (row["org_id"],)
+                "SELECT id, ig_user_id, username FROM instagram_accounts WHERE org_id = ? AND disconnected_at IS NULL ORDER BY id",
+                (row["org_id"],),
             ).fetchall()
         ]
     # A conta escolhida vale enquanto existir; senão, a primeira da organização.
@@ -191,10 +192,26 @@ def resolve_session(token: str | None) -> dict | None:
 def select_account(token: str, org_id: int, account_id: int) -> None:
     """Troca a conta ativa da sessão. Só aceita conta da própria organização."""
     with connect(_db()) as db:
-        owned = db.execute("SELECT 1 FROM instagram_accounts WHERE org_id = ? AND id = ?", (org_id, account_id)).fetchone()
+        owned = db.execute(
+            "SELECT 1 FROM instagram_accounts WHERE org_id = ? AND id = ? AND disconnected_at IS NULL", (org_id, account_id)
+        ).fetchone()
         if owned is None:
             raise AuthError("conta não encontrada", 404)
         db.execute("UPDATE sessions SET account_id = ? WHERE token_hash = ?", (account_id, _token_hash(token)))
+
+
+def set_oauth_nonce(token: str, nonce: str) -> None:
+    """Guarda na sessão o nonce do pedido de conexão em andamento (um por vez)."""
+    with connect(_db()) as db:
+        db.execute("UPDATE sessions SET oauth_nonce = ? WHERE token_hash = ?", (nonce, _token_hash(token)))
+
+
+def consume_oauth_nonce(token: str, nonce: str) -> bool:
+    """True uma única vez para o nonce guardado: o mesmo `state` não conclui duas conexões."""
+    with connect(_db()) as db:
+        return db.execute(
+            "UPDATE sessions SET oauth_nonce = NULL WHERE token_hash = ? AND oauth_nonce = ?", (_token_hash(token), nonce)
+        ).rowcount > 0
 
 
 def logout(token: str | None) -> None:

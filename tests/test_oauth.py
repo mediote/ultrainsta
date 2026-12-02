@@ -170,21 +170,133 @@ def test_public_callback_only_forwards_to_the_panel(oauth_env, public):
     assert odd.status_code == 400
 
 
-def test_worker_refreshes_tokens_close_to_expiry_and_leaves_the_others(oauth_env, client, meta):
+def test_worker_refreshes_tokens_close_to_expiry_and_skips_fresh_ones(oauth_env, client, meta):
     from insta_core import store, tenancy
     from insta_worker import main as worker
 
-    account = client.post("/api/settings/accounts/oauth", json={"code": "c", "state": start(client)["state"]}).json()
     db = oauth_env / "data" / "events.db"
+    store.update_account_token(db, 1, "token-de-teste", int(time.time()) + 40 * 86400)  # a do .env: longe de vencer
+    account = client.post("/api/settings/accounts/oauth", json={"code": "c", "state": start(client)["state"]}).json()
     store.update_account_token(db, account["id"], "longo-456", int(time.time()) + 5 * 86400)  # vence em 5 dias
     meta["calls"].clear()
     worker._refreshed_at.clear()
+    worker._retry_after.clear()
     asyncio.run(worker.refresh_tokens())
     refresh = [c for c in meta["calls"] if c[1].endswith("/refresh_access_token")]
     assert len(refresh) == 1 and refresh[0][2]["params"] == {"grant_type": "ig_refresh_token", "access_token": "longo-456"}
     tenancy.set_account(account["id"])
     assert store.active_account(db)["token"] == "renovado-789"
     tenancy.set_account(1)
-    assert store.active_account(db)["token"] == "token-de-teste"  # a conta do .env, sem validade conhecida, fica como está
+    assert store.active_account(db)["token"] == "token-de-teste"  # ainda tem 40 dias: fica como está
     asyncio.run(worker.refresh_tokens())
     assert len([c for c in meta["calls"] if c[1].endswith("/refresh_access_token")]) == 1  # não repete na mesma hora
+
+
+# ── achados da revisão da Fase 2 ────────────────────────────────────────────
+
+
+def test_http_client_does_not_log_request_urls():
+    """O httpx registra a URL inteira em INFO, e as chamadas de token levam segredo na query."""
+    import logging
+
+    import insta_core  # noqa: F401
+
+    root = logging.getLogger()
+    before = root.level
+    root.setLevel(logging.INFO)  # o que o worker faz com basicConfig(level=INFO)
+    try:
+        assert logging.getLogger("httpx").getEffectiveLevel() >= logging.WARNING
+        assert logging.getLogger("httpcore").getEffectiveLevel() >= logging.WARNING
+    finally:
+        root.setLevel(before)
+
+
+def test_state_is_single_use(oauth_env, client, meta):
+    state = start(client)["state"]
+    assert client.post("/api/settings/accounts/oauth", json={"code": "c1", "state": state}).status_code == 200
+    replay = client.post("/api/settings/accounts/oauth", json={"code": "c2", "state": state})
+    assert replay.status_code == 403
+    assert len([c for c in meta["calls"] if c[0] == "POST"]) == 1
+
+
+def test_oauth_refuses_when_not_configured_and_handles_odd_state(env, client, oauth_env, meta):
+    assert client.post("/api/settings/accounts/oauth", json={"code": "c", "state": "çã.ñ"}).status_code == 403
+    from insta_core import config
+
+    env_file = oauth_env / ".env"
+    env_file.write_text("\n".join(line for line in env_file.read_text().splitlines() if not line.startswith("INSTAGRAM_APP_ID")) + "\n")
+    config._cache = None
+    assert client.post("/api/settings/accounts/oauth", json={"code": "c", "state": "a.b"}).status_code == 409
+    assert meta["calls"] == []
+
+
+def test_disconnect_and_reconnect_keeps_the_accounts_data(oauth_env, client, meta, public):
+    from conftest import post_webhook
+
+    account = client.post("/api/settings/accounts/oauth", json={"code": "c1", "state": start(client)["state"]}).json()
+    client.post("/api/accounts/select", json={"account_id": account["id"]})
+    agent = client.post("/api/agents", json={"name": "Da conta nova", "model": "claude-haiku-5-5"}).json()
+    item = {"sender": {"id": "5"}, "recipient": {"id": NEW_IG}, "timestamp": 1, "message": {"mid": "m1", "text": "oi"}}
+    post_webhook(public, {"object": "instagram", "entry": [{"id": NEW_IG, "time": 1, "messaging": [item]}]})
+    assert len(client.get("/api/events").json()) == 1
+
+    assert client.post(f"/api/settings/accounts/{account['id']}/remove").status_code == 200
+    assert [a["ig_user_id"] for a in client.get("/api/settings/accounts").json()] == [ACCOUNT_ID]
+    item["message"]["mid"] = "m2"  # desconectada: webhooks dela não entram
+    post_webhook(public, {"object": "instagram", "entry": [{"id": NEW_IG, "time": 1, "messaging": [item]}]})
+
+    again = client.post("/api/settings/accounts/oauth", json={"code": "c2", "state": start(client)["state"]}).json()
+    assert again["id"] == account["id"]
+    client.post("/api/accounts/select", json={"account_id": again["id"]})
+    assert [a["id"] for a in client.get("/api/agents").json()] == [agent["id"]]
+    assert [e["text"] for e in client.get("/api/events").json()] == ["oi"]
+
+
+def test_account_disconnected_by_one_organization_can_be_connected_by_another(oauth_env, client, meta):
+    from insta_api.main import admin_app
+
+    account = client.post("/api/settings/accounts/oauth", json={"code": "c1", "state": start(client)["state"]}).json()
+    client.post(f"/api/settings/accounts/{account['id']}/remove")
+    other = TestClient(admin_app)
+    signup(other, email="b@cliente.example", organization="Cliente B")
+    taken = other.post("/api/settings/accounts/oauth", json={"code": "c2", "state": start(other)["state"]})
+    assert taken.status_code == 200 and taken.json()["id"] != account["id"]
+    assert other.get("/api/events?status=all").json() == []  # não herda nada da organização anterior
+
+
+def test_reconnecting_resubscribes_webhooks(oauth_env, client, meta, monkeypatch):
+    from insta_core import graph
+
+    calls = []
+    monkeypatch.setattr(graph, "subscribe", lambda fields: calls.append(graph._account_id()) or {"success": True})
+    client.post("/api/settings/accounts/oauth", json={"code": "c1", "state": start(client)["state"]})
+    client.post("/api/settings/accounts/oauth", json={"code": "c2", "state": start(client)["state"]})
+    assert calls == [NEW_IG, NEW_IG]
+
+
+def test_worker_learns_expiry_of_tokens_without_one_and_backs_off_after_failure(oauth_env, client, meta, monkeypatch):
+    from insta_core import oauth, store, tenancy
+    from insta_worker import main as worker
+
+    db = oauth_env / "data" / "events.db"
+    worker._refreshed_at.clear()
+    worker._retry_after.clear()
+    asyncio.run(worker.refresh_tokens())  # a conta do .env não tem validade: o worker renova para descobrir
+    tenancy.set_account(1)
+    assert store.active_account(db)["token"] == "renovado-789"
+    (env_account,) = [a for a in store.list_accounts(db) if a["id"] == 1]
+    assert env_account["token_expires_at"] > time.time() + 50 * 86400
+
+    account = client.post("/api/settings/accounts/oauth", json={"code": "c", "state": start(client)["state"]}).json()
+    store.update_account_token(db, account["id"], "longo-456", int(time.time()) + 86400)
+    attempts = []
+
+    def failing(token):
+        attempts.append(token)
+        raise oauth.OAuthError("a Meta recusou ao renovar o token: token com menos de 24 horas")
+
+    monkeypatch.setattr(oauth, "refresh", failing)
+    for _ in range(3):
+        worker._refreshed_at.clear()  # como se passasse uma hora
+        asyncio.run(worker.refresh_tokens())
+    assert attempts == ["longo-456"]  # falhou uma vez e só tenta de novo no dia seguinte

@@ -118,7 +118,7 @@ services:
     image: ngrok/ngrok:3
     restart: unless-stopped
     # Usa o authtoken já salvo no ngrok desta máquina, montado só para leitura.
-    command: ["http", "receiver:3790", "--url", "https://${NGROK_DOMAIN:-capriciously-lawless-shae.ngrok-free.dev}", "--config", "/etc/ngrok.yml", "--log", "stdout", "--log-level", "warn"]
+    command: ["http", "receiver:3790", "--url", "https://${NGROK_DOMAIN:-capriciously-lawless-shae.ngrok-free.dev}", "--config", "/etc/ngrok.yml", "--inspect=false", "--log", "stdout", "--log-level", "warn"]
     volumes:
       - "${HOME}/Library/Application Support/ngrok/ngrok.yml:/etc/ngrok.yml:ro"
     depends_on:

@@ -74,39 +74,60 @@ def _b64(data: bytes) -> str:
     return base64.urlsafe_b64encode(data).rstrip(b"=").decode()
 
 
-def _signature(payload: str) -> str:
+def _signature(payload: str) -> bytes:
     key = get_settings().secret_key.encode()
-    return _b64(hmac.new(key, f"oauth-state:{payload}".encode(), hashlib.sha256).digest())
+    if not key:
+        raise OAuthError("INSTA_SECRET_KEY não está definido", 409)
+    return _b64(hmac.new(key, f"oauth-state:{payload}".encode(), hashlib.sha256).digest()).encode()
 
 
-def sign_state(org_id: int, user_id: int) -> str:
-    """`state` que só nós sabemos gerar, preso a quem iniciou o login e válido por 10 minutos."""
-    payload = _b64(json.dumps({"o": org_id, "u": user_id, "e": int(time.time()) + STATE_SECONDS, "n": secrets.token_urlsafe(8)}).encode())
-    return f"{payload}.{_signature(payload)}"
+def sign_state(org_id: int, user_id: int) -> tuple[str, str]:
+    """(`state`, nonce). O state só nós sabemos gerar, fica preso a quem iniciou e vale 10 minutos.
+
+    O nonce é guardado na sessão de quem pediu e consumido ao concluir: o mesmo state não vale duas vezes.
+    """
+    nonce = secrets.token_urlsafe(12)
+    payload = _b64(json.dumps({"o": org_id, "u": user_id, "e": int(time.time()) + STATE_SECONDS, "n": nonce}).encode())
+    return f"{payload}.{_signature(payload).decode()}", nonce
 
 
-def verify_state(state: str, org_id: int, user_id: int) -> None:
+def verify_state(state: str, org_id: int, user_id: int) -> str:
+    """Confere assinatura, dono e validade. Devolve o nonce, que o chamador ainda precisa consumir na sessão."""
     refusal = OAuthError("este pedido de conexão não é válido para a sua sessão; comece de novo em Administração", 403)
     payload, _, signature = state.partition(".")
-    if not payload or not signature or not hmac.compare_digest(signature, _signature(payload)):
+    if not payload or not signature:
+        raise refusal
+    if not hmac.compare_digest(signature.encode("utf-8", "replace"), _signature(payload)):
         raise refusal
     try:
         data = json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))
     except (ValueError, TypeError):
         raise refusal from None
-    if data.get("o") != org_id or data.get("u") != user_id or int(data.get("e", 0)) < time.time():
+    if data.get("o") != org_id or data.get("u") != user_id or int(data.get("e", 0)) < time.time() or not data.get("n"):
         raise refusal
+    return str(data["n"])
 
 
-def authorize_url(org_id: int, user_id: int) -> str:
+def authorize_url(org_id: int, user_id: int) -> tuple[str, str]:
+    """(URL de autorização, nonce a guardar na sessão)."""
+    state, nonce = sign_state(org_id, user_id)
     query = {
         "client_id": get_settings().instagram_app_id,
         "redirect_uri": redirect_uri(),
         "response_type": "code",
         "scope": ",".join(SCOPES),
-        "state": sign_state(org_id, user_id),
+        "state": state,
     }
-    return f"{AUTHORIZE_URL}?{urlencode(query)}"
+    return f"{AUTHORIZE_URL}?{urlencode(query)}", nonce
+
+
+def _expiry(data: dict) -> int | None:
+    """Quando o token vence, ou None se a Meta não disse (o worker descobre na próxima renovação)."""
+    try:
+        seconds = int(data.get("expires_in") or 0)
+    except (TypeError, ValueError):
+        return None
+    return int(time.time()) + seconds if seconds > 0 else None
 
 
 def _unwrap(body) -> dict:
@@ -148,13 +169,13 @@ def exchange_code(code: str) -> str:
     return str(data["access_token"])
 
 
-def long_lived(short_token: str) -> tuple[str, int]:
+def long_lived(short_token: str) -> tuple[str, int | None]:
     """Token curto → token de 60 dias. Devolve (token, quando vence)."""
     params = {"grant_type": "ig_exchange_token", "client_secret": get_settings().app_secret, "access_token": short_token}
     data = _call("GET", f"{GRAPH_HOST}/access_token", "gerar o token de longa duração", params=params)
     if not data.get("access_token"):
         raise OAuthError("a Meta não devolveu o token de longa duração")
-    return str(data["access_token"]), int(time.time()) + int(data.get("expires_in") or 0)
+    return str(data["access_token"]), _expiry(data)
 
 
 def identify(token: str) -> tuple[str, str]:
@@ -168,10 +189,10 @@ def identify(token: str) -> tuple[str, str]:
     return str(data["user_id"]), str(data.get("username") or "")
 
 
-def refresh(token: str) -> tuple[str, int]:
+def refresh(token: str) -> tuple[str, int | None]:
     """Renova um token de longa duração (precisa ter mais de 24 horas e não estar vencido)."""
     params = {"grant_type": "ig_refresh_token", "access_token": token}
     data = _call("GET", f"{GRAPH_HOST}/refresh_access_token", "renovar o token", params=params)
     if not data.get("access_token"):
         raise OAuthError("a Meta não devolveu o token renovado")
-    return str(data["access_token"]), int(time.time()) + int(data.get("expires_in") or 0)
+    return str(data["access_token"]), _expiry(data)

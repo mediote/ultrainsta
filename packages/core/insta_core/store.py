@@ -67,8 +67,8 @@ ADDED_COLUMNS = {
     "events": ["agent_state TEXT", "draft_text TEXT", "needs_human INTEGER", "agent_reason TEXT", "org_id BIGINT", "account_id BIGINT"],
     "agents": ["org_id BIGINT", "account_id BIGINT"],
     "agent_runs": ["org_id BIGINT", "account_id BIGINT"],
-    "sessions": ["account_id BIGINT"],
-    "instagram_accounts": ["token_expires_at BIGINT"],
+    "sessions": ["account_id BIGINT", "oauth_nonce TEXT"],
+    "instagram_accounts": ["token_expires_at BIGINT", "disconnected_at BIGINT"],
 }
 # Tabelas cujo conteúdo é de uma organização: filtro na consulta e RLS no PostgreSQL.
 ORG_TABLES = ("events", "agents", "agent_runs", "org_settings", "org_secrets", "audit_log")
@@ -395,14 +395,26 @@ def get_org(db_path: Path, org_id: int) -> Row | None:
 def account_by_ig_id(db_path: Path, ig_user_id: str) -> Row | None:
     """Usado pelo receptor de webhooks para descobrir de quem é um evento."""
     with connect(db_path) as db:
-        return db.execute("SELECT id, org_id, ig_user_id FROM instagram_accounts WHERE ig_user_id = ?", (ig_user_id,)).fetchone()
+        return db.execute(
+            "SELECT id, org_id, ig_user_id FROM instagram_accounts WHERE ig_user_id = ? AND disconnected_at IS NULL", (ig_user_id,)
+        ).fetchone()
+
+
+def find_account(db_path: Path, ig_user_id: str) -> Row | None:
+    """Como account_by_ig_id, mas inclui contas desconectadas (para reconectar sem perder os dados)."""
+    with connect(db_path) as db:
+        return db.execute(
+            "SELECT id, org_id, ig_user_id, disconnected_at FROM instagram_accounts WHERE ig_user_id = ?", (ig_user_id,)
+        ).fetchone()
 
 
 def list_accounts(db_path: Path) -> list[dict]:
     """Contas da organização ativa, sem o token."""
     with connect(db_path) as db:
         rows = db.execute(
-            "SELECT id, ig_user_id, username, created_at, token_expires_at FROM instagram_accounts WHERE org_id = ? ORDER BY id", (_org(),)
+            "SELECT id, ig_user_id, username, created_at, token_expires_at FROM instagram_accounts "
+            "WHERE org_id = ? AND disconnected_at IS NULL ORDER BY id",
+            (_org(),),
         ).fetchall()
         return [dict(row) for row in rows]
 
@@ -411,9 +423,13 @@ def active_account(db_path: Path) -> dict | None:
     """Conta usada nas chamadas à Meta, com o token decifrado: a ativa, ou a primeira da organização."""
     with connect(db_path) as db:
         if _acct() is not None:
-            row = db.execute("SELECT * FROM instagram_accounts WHERE org_id = ? AND id = ?", (_org(), _acct())).fetchone()
+            row = db.execute(
+                "SELECT * FROM instagram_accounts WHERE org_id = ? AND id = ? AND disconnected_at IS NULL", (_org(), _acct())
+            ).fetchone()
         else:
-            row = db.execute("SELECT * FROM instagram_accounts WHERE org_id = ? ORDER BY id LIMIT 1", (_org(),)).fetchone()
+            row = db.execute(
+                "SELECT * FROM instagram_accounts WHERE org_id = ? AND disconnected_at IS NULL ORDER BY id LIMIT 1", (_org(),)
+            ).fetchone()
     if row is None:
         return None
     return {"id": row["id"], "ig_user_id": row["ig_user_id"], "username": row["username"], "token": crypto.decrypt(row["access_token_enc"])}
@@ -432,25 +448,46 @@ def add_account(db_path: Path, ig_user_id: str, username: str, token: str, expir
 def update_account_token(db_path: Path, account_id: int, token: str, expires_at: int | None) -> None:
     with connect(db_path) as db:
         db.execute(
-            "UPDATE instagram_accounts SET access_token_enc = ?, token_expires_at = ? WHERE org_id = ? AND id = ?",
+            "UPDATE instagram_accounts SET access_token_enc = ?, token_expires_at = ?, disconnected_at = NULL WHERE org_id = ? AND id = ?",
             (crypto.encrypt(token), expires_at, _org(), account_id),
         )
 
 
 def accounts_expiring(db_path: Path, before: int) -> list[dict]:
-    """Contas da organização ativa cujo token vence antes de `before`."""
+    """Contas da organização ativa cujo token vence antes de `before`, ou cuja validade é desconhecida.
+
+    Renovar um token sem validade conhecida (conta vinda do .env ou colada) é como se descobre quando ele vence.
+    """
     with connect(db_path) as db:
         rows = db.execute(
             "SELECT id, ig_user_id, username, token_expires_at FROM instagram_accounts "
-            "WHERE org_id = ? AND token_expires_at IS NOT NULL AND token_expires_at < ?",
+            "WHERE org_id = ? AND disconnected_at IS NULL AND (token_expires_at IS NULL OR token_expires_at < ?)",
             (_org(), before),
         ).fetchall()
         return [dict(row) for row in rows]
 
 
 def remove_account(db_path: Path, account_id: int) -> bool:
+    """Desconecta: apaga o token e tira a conta de uso, mas mantém a linha.
+
+    Eventos, agentes e posts apontam para o id da conta; mantê-lo é o que permite reconectar sem perder nada.
+    """
     with connect(db_path) as db:
-        return db.execute("DELETE FROM instagram_accounts WHERE org_id = ? AND id = ?", (_org(), account_id)).rowcount > 0
+        return db.execute(
+            "UPDATE instagram_accounts SET disconnected_at = ?, access_token_enc = '', token_expires_at = NULL "
+            "WHERE org_id = ? AND id = ? AND disconnected_at IS NULL",
+            (int(time.time()), _org(), account_id),
+        ).rowcount > 0
+
+
+def release_ig_id(db_path: Path, account_id: int) -> None:
+    """Libera o id do Instagram de uma conta desconectada, para outra organização poder conectá-la do zero."""
+    with connect(db_path) as db:
+        db.execute(
+            "UPDATE instagram_accounts SET ig_user_id = ig_user_id || '#desconectada-' || id "
+            "WHERE id = ? AND disconnected_at IS NOT NULL",
+            (account_id,),
+        )
 
 
 def set_account_username(db_path: Path, account_id: int, username: str) -> None:
